@@ -1,0 +1,10 @@
+{
+ "about": "Solana addresses on the US Treasury OFAC SDN list (Digital Currency Address entries), from the daily mirror of OFAC sdn_advanced.xml at github.com/0xB10C/ofac-sanctioned-digital-currency-addresses. Snapshot used until the daily refresh has run.",
+ "fetchedAt": "2026-12-07T19:20:37.338Z",
+ "addresses": [
+  "42RLPACwZPx3vYYmxSueqsogfynBDqXK298EDsNoyoHi",
+  "6wjqWWra8ombzaw6VHrG5xpQ972jCYF6bbHiFCbWmr4U",
+  "Fc1EwQUZyTEagaDvA1utHXCcZNyG1x2PLt2DfNu1cJdH",
+  "FuCC7GoYwt5TsNTjWL23Xx9UKCvC18chjMEFPL3vJDCC"
+ ]
+}

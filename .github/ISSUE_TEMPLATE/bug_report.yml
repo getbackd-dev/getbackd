@@ -1,0 +1,61 @@
+name: Bug report
+description: Something in Backd doesn't work the way the docs say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Security problems go through the Security tab, not here.**
+        Never paste API keys (`sk_...`), private keys, seed phrases or anyone's email address.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did and what went wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. npm start
+        2. ...
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options:
+        - Support widget
+        - Engine or API
+        - Developer dashboard
+        - Agent plug-in (MCP)
+        - Agent payments (x402)
+        - Pay by Card
+        - Self-hosting or setup
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where is Backd running?
+      options:
+        - My own copy, on my computer
+        - My own copy, on Vercel
+        - My own copy, on another server
+        - The hosted Backd
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or /health output (optional)
+      description: Remove keys, emails and wallet addresses you don't want public.
+      render: shell

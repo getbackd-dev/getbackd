@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="5 12.5 150 150"><defs>
+<radialGradient id="yh" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#FFE08A"/><stop offset="1" stop-color="#F5A524"/></radialGradient>
+<linearGradient id="yb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFD15C"/><stop offset="1" stop-color="#E8961A"/></linearGradient>
+<radialGradient id="nh" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#6F8DB8"/><stop offset="1" stop-color="#2E4A6E"/></radialGradient>
+<linearGradient id="nb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4A6B94"/><stop offset="1" stop-color="#243B5A"/></linearGradient>
+<radialGradient id="bh" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#9AD2FF"/><stop offset="1" stop-color="#2A84EE"/></radialGradient>
+<linearGradient id="bb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7CC4FF"/><stop offset="1" stop-color="#1F6FD8"/></linearGradient>
+<filter id="sf" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter></defs>
+<ellipse cx="80" cy="146" rx="62" ry="7" fill="#1A2233" opacity=".2" filter="url(#sf)"/>
+<path d="M14 136V104c0-15 11-24 27-24h10c16 0 27 9 27 24v32a6 6 0 0 1-6 6H20a6 6 0 0 1-6-6z" fill="url(#yb)"/>
+<circle cx="46" cy="54" r="21" fill="url(#yh)"/>
+<path d="M82 136V104c0-15 11-24 27-24h10c16 0 27 9 27 24v32a6 6 0 0 1-6 6H88a6 6 0 0 1-6-6z" fill="url(#nb)"/>
+<circle cx="114" cy="54" r="21" fill="url(#nh)"/>
+<path d="M42 142V112c0-17 13-28 31-28h14c18 0 31 11 31 28v30a6 6 0 0 1-6 6H48a6 6 0 0 1-6-6z" fill="#1A5FC0"/>
+<path d="M42 139V109c0-17 13-28 31-28h14c18 0 31 11 31 28v30a6 6 0 0 1-6 6H48a6 6 0 0 1-6-6z" fill="url(#bb)"/>
+<circle cx="80" cy="52" r="25" fill="url(#bh)"/>
+<path d="M66 42a17 17 0 0 1 14-10" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" opacity=".55"/>
+<path d="M54 98a22 22 0 0 1 16-9" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" opacity=".4"/>
+<path d="M35 46a12 12 0 0 1 8-7" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity=".45"/>
+<path d="M104 46a12 12 0 0 1 8-7" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity=".35"/>
+</svg>

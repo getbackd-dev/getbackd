@@ -1,0 +1,73 @@
+{
+  "name": "backd",
+  "version": "1.0.0",
+  "description": "Backd: name-your-price Supporter access in USDC on Solana. Run your own copy (devnet by default).",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.mjs",
+    "register": "node --env-file-if-exists=.env tools/register-developer.mjs",
+    "privacy": "node --env-file-if-exists=.env tools/privacy.mjs",
+    "records": "node --env-file-if-exists=.env tools/records.mjs",
+    "mcp": "node mcp/index.mjs",
+    "postinstall": "node tools/build-card-at-install.mjs",
+    "build:card": "node tools/build-card.mjs",
+    "pretest": "node -e \"process.exit(require('fs').existsSync('mcp/node_modules/@modelcontextprotocol/sdk')?0:1)\" || npm ci --prefix mcp --no-audit --no-fund",
+    "test": "npm run -s test:self-host && npm run -s test:step6 && npm run -s test:step7 && npm run -s test:step8 && npm run -s test:step9 && npm run -s test:step10 && npm run -s test:step11 && npm run -s test:step12 && npm run -s test:step13 && npm run -s test:sol-fee && npm run -s test:step16 && npm run -s test:step17 && npm run -s test:step18 && npm run -s test:step19 && npm run -s test:step20",
+    "test:self-host": "node test/self-host.mjs",
+    "test:step1": "node test/step1-matching.mjs",
+    "test:step2": "node test/step2-access.mjs",
+    "test:step3-effects": "node test/step3-widget-effects.mjs",
+    "test:step3": "node test/step3-widget.mjs",
+    "test:step4": "node test/step4-mcp.mjs",
+    "test:step4-app": "node test/step4-agent-app.mjs",
+    "test:step5": "node test/step5-hosting.mjs",
+    "test:step6": "node test/step6-security.mjs",
+    "test:step7": "node test/step7-hosted-mcp.mjs",
+    "test:step8": "node test/step8-privacy.mjs",
+    "test:step9": "node test/step9-standards.mjs",
+    "test:sol-fee": "node test/sol-fee-check.mjs",
+    "test:step10": "node test/step10-x402.mjs",
+    "test:step11": "node test/step11-dashboard.mjs",
+    "test:step10-devnet": "node test/step10-x402.mjs --devnet",
+    "test:step12": "node test/step12-storage.mjs",
+    "test:step13": "node test/step13-real-money.mjs",
+    "test:step14": "node test/step14-phone-pay.mjs",
+    "test:step15": "node test/step15-fee-free.mjs",
+    "test:step16": "node test/step16-security-review.mjs",
+    "test:step17": "node test/step17-card.mjs",
+    "test:step18": "node test/step18-never-stuck.mjs",
+    "test:step19": "node test/step19-rehearsal.mjs",
+    "test:swirl": "node test/swirl.mjs",
+    "test:step20": "node test/step20-owner.mjs",
+    "test:card-smooth": "node test/card-smooth.mjs"
+  },
+  "author": "",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "@coinbase/cdp-sdk": "1.64.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@solana-program/token": "^0.18.0",
+    "@solana/kit": "^8.6.0",
+    "@x402/core": "2.33.0",
+    "@x402/svm": "2.33.0",
+    "pg": "8.23.1",
+    "qrcode": "^1.5.4",
+    "tweetnacl": "1.0.3",
+    "zod": "^4.6.7"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
+  "devDependencies": {
+    "@coinbase/cdp-core": "0.0.135",
+    "@electric-sql/pglite": "0.5.16",
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@solana-program/system": "^0.16.0",
+    "@x402/fetch": "2.33.0",
+    "esbuild": "0.28.2"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
+  }
+}

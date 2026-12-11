@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acme demo app</title>
+<style>
+  :root { color-scheme: light dark; --bg: #F4F4F5; --card: #fff; --line: #E4E4E7; --text: #18181B; --muted: #5B5B63; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #0E0E10; --card: #18181B; --line: #27272A; --text: #F4F4F5; --muted: #A1A1AA; } }
+  :root[data-theme="dark"] { --bg: #0E0E10; --card: #18181B; --line: #27272A; --text: #F4F4F5; --muted: #A1A1AA; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 40px 16px 140px; display: flex; flex-direction: column; gap: 16px; }
+  header { display: flex; justify-content: space-between; align-items: center; }
+  h1 { margin: 0; font-size: 22px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+  .card p { margin: 0; color: var(--muted); line-height: 1.5; }
+  .card p.links { font-size: 13px; }
+  .card a { color: inherit; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .tag { font-size: 12px; font-weight: 600; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; }
+  select, button.plain { font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Acme</h1>
+    <label>Theme
+      <select id="theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
+    </label>
+  </header>
+  <div class="card">
+    <strong>This is a made-up demo app</strong>
+    <p>The Support button sits in the bottom-right corner. The card below is a supporter-only feature.</p>
+    <p id="testnet-note"><b>Test network only.</b> Payments use fake USDC on Solana devnet. Set your wallet to devnet (in Phantom: Settings, Developer Settings, Testnet Mode) before paying.</p>
+    <p id="card-note"><b>Pay by Card</b> runs in Coinbase's sandbox: no card is charged. Tap Support, pick an amount (cards go up to $20 here), then Pay by Card. Enter the code Coinbase emails you, then Coinbase's sandbox mobile <b>(000) 555-0100</b> and code <b>000000</b> (the sandbox sends no text; in live use Coinbase texts a code to the supporter's own US mobile). Once both codes check off, Coinbase's Apple Pay button appears by itself. With <b>#backd-card-test</b> each try starts as a new supporter, and if the card step can't finish yet, <b>Continue on test money</b> under it shows the rest. Apple Pay may not finish on this site until Coinbase verifies your-backd.example.com during onboarding; after that, the USDC goes on to the app by itself and the feature unlocks. It shows for US visitors with Apple Pay; anywhere else, add <b>#backd-card-test</b> to this page's address and reload.</p>
+  </div>
+  <div class="card">
+    <div class="row">
+      <strong>Pro themes</strong>
+      <span class="tag" id="state">Supporters only</span>
+    </div>
+    <p id="feature-text">Unlock this with Supporter access. Any amount counts, for 30 days.</p>
+    <div><backd-unlock id="unlock">Unlock Pro themes</backd-unlock></div>
+  </div>
+</main>
+
+<backd-support id="backd"></backd-support>
+<script type="module">
+  // The app id comes from ?app=app_... so the same page works for any registered app.
+  const params = new URLSearchParams(location.search);
+  const w = document.getElementById('backd');
+  // With no ?app=, the hosted demo app (app_demo) is used, and its supporter check runs on the server.
+  const appId = params.get('app') || 'app_demo';
+  w.setAttribute('app-id', appId);
+  if (params.get('glow')) w.setAttribute('glow-color', params.get('glow'));
+  await import('/widget/backd-widget.mjs');
+
+  const theme = document.getElementById('theme');
+  theme.onchange = () => {
+    const v = theme.value;
+    if (v === 'auto') { document.documentElement.removeAttribute('data-theme'); w.removeAttribute('theme'); }
+    else { document.documentElement.dataset.theme = v; w.setAttribute('theme', v); }
+    document.getElementById('unlock').connectedCallback();
+  };
+  // A real app sends the token to its own server, which asks Backd POST /v1/access with its
+  // secret key. The hosted demo has no server of its own, so Backd runs that same check at
+  // /demo/check. For any other ?app= this page only shows that the token arrived.
+  const serverSaysActive = async token => {
+    if (appId !== 'app_demo') return true;
+    const r = await fetch('/demo/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unlockToken: token }) });
+    return r.ok && (await r.json()).active === true;
+  };
+  const showUnlocked = async e => {
+    if (!(await serverSaysActive(e?.detail?.unlockToken ?? w.unlockToken))) return;
+    document.getElementById('state').textContent = 'Unlocked';
+    document.getElementById('feature-text').textContent = 'Thanks for your support. Pro themes are on.';
+    document.getElementById('unlock').hidden = true;
+  };
+  document.addEventListener('backd:unlocked', showUnlocked);
+  if (w.unlockToken) showUnlocked();
+</script>
+</body>
+</html>

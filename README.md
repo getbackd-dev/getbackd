@@ -142,17 +142,17 @@ API keys are stored only as hashes. Full reference, with server code for Node, N
 <details>
 <summary><b>Tests</b></summary>
 
-`npm test` runs the offline checks, including a walk-through of the self-hosting guide (`test/self-host.mjs`, which needs the internet to reach the public devnet). They run on every push and pull request. The browser checks (the popup's look and motion) need Playwright with Chromium (`npm i --no-save playwright && npx playwright install chromium`); without it they are skipped and say so. The `test:step1` to `test:step5` and `*-devnet` checks make real devnet payments from test wallets: `node tools/setup-wallets.mjs` creates them in `keys/` (git-ignored); fund them from a devnet faucet. The first `npm test` also installs the plug-in's own packages in `mcp/`.
+`npm test` runs the offline checks, including a walk-through of the self-hosting guide (`test/self-host.mjs`, which needs the internet to reach the public devnet). They run on every push. The browser checks (the popup's look and motion) need Playwright with Chromium (`npm i --no-save playwright && npx playwright install chromium`); without it they are skipped and say so. The `test:step1` to `test:step5` and `*-devnet` checks make real devnet payments from test wallets: `node tools/setup-wallets.mjs` creates them in `keys/` (git-ignored); fund them from a devnet faucet. The first `npm test` also installs the plug-in's own packages in `mcp/`.
 
 </details>
 
-## Contributing
+## Questions and changes
 
-Issues and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md); everyone here follows the [code of conduct](CODE_OF_CONDUCT.md).
+This repository is for reading and running Backd. It doesn't take issues or pull requests from outside the project. You're free to fork it and change your own copy under the licence below. Questions and bug reports go to **support@getbackd.dev**. More in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security
 
-Found a problem? Please report it privately, not in a public issue. See [SECURITY.md](SECURITY.md).
+Found a security problem? Please report it privately. See [SECURITY.md](SECURITY.md).
 
 ## Licence
 

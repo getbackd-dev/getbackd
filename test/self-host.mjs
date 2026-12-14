@@ -97,9 +97,8 @@ try {
 
   console.log('== Front page and community files');
   const md = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
-  const FRONT = ['README.md', 'SELF-HOSTING.md', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', '.github/pull_request_template.md'];
-  const FORMS = ['.github/ISSUE_TEMPLATE/bug_report.yml', '.github/ISSUE_TEMPLATE/idea.yml'];
-  const needed = [...FRONT, ...FORMS, 'LICENSE', '.github/ISSUE_TEMPLATE/config.yml', '.github/workflows/test.yml'];
+  const FRONT = ['README.md', 'SELF-HOSTING.md', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md'];
+  const needed = [...FRONT, 'LICENSE', '.github/ISSUE_TEMPLATE/config.yml', '.github/workflows/test.yml'];
   const missing = needed.filter(f => !fs.existsSync(path.join(ROOT, f)));
   check(!missing.length, `the files people look for are there (${needed.length})${missing.length ? `: missing ${missing.join(', ')}` : ''}`);
   // GitHub's heading anchors: lower case, punctuation dropped, spaces to hyphens.
@@ -119,9 +118,16 @@ try {
   check(!broken.length, `every link and picture on the front pages points to something real${broken.length ? `: ${broken.join(', ')}` : ''}`);
   const pic = path.join(ROOT, '.github/media/support-popup.png');
   check(fs.existsSync(pic) && fs.statSync(pic).size < 600_000, 'the front page picture is there and light enough to load quickly');
-  check(FORMS.every(f => fs.existsSync(path.join(ROOT, f)) && /^name: \S/m.test(md(f)) && /^description: \S/m.test(md(f)) && /^body:/m.test(md(f))),
-    'issue forms have the name, description and body GitHub needs');
-  const words = [...FRONT, ...FORMS].filter(f => fs.existsSync(path.join(ROOT, f))).map(md).join('\n').replace(/never "donation" or "tip"/gi, '');
+  // The repository doesn't take outside issues or pull requests (GitHub settings: Issues off, pull requests
+  // from collaborators only): no forms or checklist that invite them, the chooser sends people to email,
+  // and the front pages say so instead of inviting them.
+  const chooser = fs.existsSync(path.join(ROOT, '.github/ISSUE_TEMPLATE/config.yml')) ? md('.github/ISSUE_TEMPLATE/config.yml') : '';
+  const forms = fs.readdirSync(path.join(ROOT, '.github/ISSUE_TEMPLATE')).filter(f => f !== 'config.yml');
+  check(!forms.length && !fs.existsSync(path.join(ROOT, '.github/pull_request_template.md')) && /^blank_issues_enabled: false$/m.test(chooser) && /support@getbackd\.dev/.test(chooser),
+    'no issue forms or pull request checklist; the issue chooser points to email and the security policy');
+  const invites = FRONT.filter(f => fs.existsSync(path.join(ROOT, f)) && /(issues|pull requests)[^.\n]{0,20} (are )?welcome|open (an|a public) issue|opening a pull request|with the bug report form/i.test(md(f)));
+  check(!invites.length, `the front pages don't invite outside issues or pull requests${invites.length ? `: ${invites.join(', ')}` : ''}`);
+  const words = [...FRONT].filter(f => fs.existsSync(path.join(ROOT, f))).map(md).join('\n').replace(/never "donation" or "tip"/gi, '');
   check(!/\bdonat|\btip(s|ping)?\b/i.test(words), 'the front pages say Support, never "donation" or "tip"');
   const wf = fs.existsSync(path.join(ROOT, '.github/workflows/test.yml')) ? md('.github/workflows/test.yml') : '';
   check(/permissions:\s*\n\s*contents: read/.test(wf) && /run: npm ci/.test(wf) && /run: npm test/.test(wf),

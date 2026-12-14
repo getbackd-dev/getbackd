@@ -4,11 +4,12 @@ Backd sits next to payments, so we take reports seriously.
 
 ## Reporting a problem
 
-Please **don't open a public issue** for a security problem. Report it privately through GitHub instead:
+Please report a security problem privately, never in public. Either way works:
 
-1. Go to this repository's **Security** tab.
-2. Click **Report a vulnerability**.
-3. Say what you found, how to reproduce it, and what an attacker could do with it.
+- **Email support@getbackd.dev** with "Security" in the subject.
+- **Or use GitHub:** this repository's **Security** tab, then **Report a vulnerability**.
+
+Say what you found, how to reproduce it, and what an attacker could do with it. Never send real private keys, seed phrases or anyone else's personal data.
 
 Only the maintainer sees the report. You'll get a reply as soon as possible, usually within a few days. Please give us a reasonable time to fix the problem before you talk about it publicly. We're happy to credit you when the fix ships, if you want.
 

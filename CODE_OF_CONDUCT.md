@@ -19,7 +19,7 @@ Backd is for everyone who wants to build with it, use it or improve it. Be kind,
 
 ## Where it applies
 
-Issues, pull requests, reviews and discussions in this repository, and anywhere someone speaks for the project.
+This repository, email to the project, and anywhere someone speaks for the project.
 
 ## Reporting
 

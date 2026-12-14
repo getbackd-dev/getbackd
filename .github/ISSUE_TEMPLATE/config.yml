@@ -1,5 +1,8 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
+  - name: Questions and bug reports
+    url: https://github.com/getbackd-dev/getbackd/blob/main/CONTRIBUTING.md#questions-and-bug-reports
+    about: This repository doesn't take issues. Email support@getbackd.dev instead.
   - name: Report a security problem
-    url: https://github.com/getbackd-dev/getbackd/security/advisories/new
-    about: Please report security problems privately, never in a public issue.
+    url: https://github.com/getbackd-dev/getbackd/security/policy
+    about: Please report security problems privately, never in public.

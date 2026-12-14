@@ -1,14 +1,16 @@
 # Contributing to Backd
 
-Thanks for helping. Backd is small on purpose, so the quickest way to a merged change is a small, focused one.
+Backd is open source so anyone can read the code, check that it never holds anyone's money, and run their own copy. This repository is maintained by the Backd project alone: it doesn't take issues or pull requests from outside the project.
 
-## Before you start
+## Questions and bug reports
 
-- **Found a bug?** Open an issue with the bug report form.
-- **Found a security problem?** Don't open an issue. Report it privately, as [SECURITY.md](SECURITY.md) explains.
-- **Have an idea?** Open an issue first and say what problem it solves. Backd stays narrow: USDC only, Solana only, web apps only, and it never holds anyone's money or keys. Ideas outside that will usually be turned down, kindly.
+Email **support@getbackd.dev**. Say what you did, what you expected and what happened. Never send API keys (`sk_...`), private keys, seed phrases or anyone else's email address.
 
-## Set up
+**Found a security problem?** Report it privately, as [SECURITY.md](SECURITY.md) explains.
+
+## Changing your own copy
+
+Fork it and change it freely under the [licence](README.md#licence). If you run a changed copy as a service for others, the AGPL asks you to share your changes too.
 
 Needs Node.js 22. No accounts, keys or database.
 
@@ -18,20 +20,15 @@ npm start      # http://localhost:8787
 npm test       # the offline checks; the self-hosting walk-through needs the internet to reach the public devnet
 ```
 
-[SELF-HOSTING.md](SELF-HOSTING.md) explains every setting. The same tests run on every push and pull request. The browser checks (the popup's look and motion) need Playwright with Chromium (`npm i --no-save playwright && npx playwright install chromium`); without it they are skipped and say so.
+[SELF-HOSTING.md](SELF-HOSTING.md) explains every setting. The browser checks (the popup's look and motion) need Playwright with Chromium (`npm i --no-save playwright && npx playwright install chromium`); without it they are skipped and say so.
 
-## What a good change looks like
+What keeps a copy safe and true to Backd:
 
-- **It has a test.** Add or update one in `test/` for what you change, and `npm test` passes.
 - **The money path stays direct.** Payments always go from the supporter's wallet straight to the developer's. Never add code that holds, moves or signs for anyone's money, or that asks for a private key or seed phrase.
 - **It runs without outside services.** A fresh copy must start with `npm start` alone (records in PGlite, no keys). New settings go in `.env.example` with a one-line explanation; anything tied to an address follows `BACKD_PUBLIC_URL` (see `site.config.mjs`).
-- **No secrets or personal data.** No keys, tokens, real emails or wallet addresses you don't want public in code, tests, logs or screenshots.
+- **No secrets or personal data.** No keys, tokens, real emails or wallet addresses in code, tests, logs or screenshots.
+- **Tests cover changes.** Add or update one in `test/` for what you change, and keep `npm test` passing.
 - **The words stay the same.** In anything people see, say "Support", "Supporter access" and "name your price". Never "donation" or "tip".
-- **It stays quiet and simple.** Plain words, short sentences, no new dependencies unless they clearly earn their place.
-
-## Licence of your contribution
-
-By opening a pull request you agree that your change is shared under the same licence as the files it touches: [AGPL v3](LICENSE) for the engine, MIT for `src/widget/`, `mcp/` and `examples/`. You also let the Backd maintainer use your change in the hosted Backd service and in other versions of Backd, under other licence terms if needed.
 
 ## Code of conduct
 

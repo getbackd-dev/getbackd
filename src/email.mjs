@@ -27,10 +27,10 @@ export function cardReminderText({ amount, appName, link }) {
   const usd = `$${amount}`;
   return {
     subject: `Your ${usd} USDC is waiting`,
-    text: `You paid ${usd} by card to support ${appName}, but it wasn't sent yet.\n` +
-      `It's still in your own wallet, and it's yours. Backd doesn't hold it.\n\n` +
-      `Finish or Take It With You: ${link}\n\n` +
-      `Sent once, because a card payment wasn't finished. Backd never asks for your key or your codes by email.`,
+    text: `You added ${usd} USDC to your own wallet by card, to support ${appName}. It hasn't been sent to ${appName}.\n` +
+      `It's in your wallet, and it's yours. Backd doesn't hold it.\n\n` +
+      `Send it or Take It With You: ${link}\n\n` +
+      `Sent once, because the USDC is still in your wallet. Backd never asks for your key or your codes by email.`,
   };
 }
 export async function sendCardReminder(email, info) {

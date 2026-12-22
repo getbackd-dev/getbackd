@@ -1,8 +1,8 @@
 // Pay by Card, "never stuck": a card payment whose USDC isn't sent on to the app.
 //
-// After Apple Pay, the card screen sends the USDC to the app by itself the moment it lands (src/card/frame-src.mjs).
-// That needs the supporter's Coinbase sign-in in that screen, so it only works while the screen is open: Backd can't
-// send for them later (no delegated signing, by rule). If they leave first, the USDC waits in their own wallet. This
+// After Apple Pay the USDC lands in the supporter's own wallet; sending it to the app is their own separate tap on the
+// card screen (src/card/frame-src.mjs, "two separate flows", 2026-12-21). That needs their Coinbase sign-in in that
+// screen: Backd can't send for them later (no delegated signing, by rule). If they leave first, the USDC waits in their own wallet. This
 // file keeps a small record of such a payment so Backd can send ONE reminder email, and so the card screen (or
 // your-backd.example.com/wallet) can offer "Send to <app>" for the payment that was made, or "Take My Wallet With Me".
 //

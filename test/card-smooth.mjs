@@ -246,13 +246,19 @@ async function walk(look, preset) {
   const cardFrame = p.frames().find((x) => x.url().includes('/card/frame'));
   await cardFrame.evaluate(SUBWATCH);
   await f.locator('#bk >> [data-sheet="go"]').click();
+  // two separate flows (2026-12-21): the funding ends on "Added to your wallet"; the supporter's own tap sends it
+  await f.locator('#bk >> [data-act="send"]:not([disabled])').waitFor({ timeout: 30000 }).catch(() => {});
+  await p.waitForTimeout(1500);
+  const funded = (await f.locator('#bk >> .step').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  await stage('8b Send to the app tap -> sending');
+  await f.locator('#bk >> [data-act="send"]').click().catch(() => {});
   const thanked = await p.locator(sr + 'h2:has-text("Thank you for your support")').waitFor({ timeout: 60000 }).then(() => true).catch(() => false);
   await stage('9 thank-you');
   await p.waitForTimeout(1500);
   const sub = await p.evaluate(() => { window.__subStop = true; return window.__sub || []; });
   const res = await p.evaluate(() => { window.__stop = true; return { ev: window.__ev, card: window.__card, frames: window.__frames, err: window.__err, scr: window.__scr, scr2: window.__scr2 }; });
   await ctx.close();
-  return { ...res, sub, shown, thanked };
+  return { ...res, sub, shown, thanked, funded };
 }
 
 async function standIns(ctx, preset) {
@@ -295,6 +301,9 @@ for (const [look, preset] of [['phone-dark', 0], ['desk-light', 1]]) {
   const usd = [5, 10, 20][preset];
   log(`\n-- ${look}, $${usd} on the test link --`);
   const res = await walk(look, preset);
+  check('funding ends on its own screen: "Added to your wallet", Send to Acme waits for a tap (two separate flows)', /Added to your wallet/.test(res.funded) && /Send to Acme/.test(res.funded), res.funded.slice(0, 120));
+  const sendMove = heightWays(res, '8b');
+  check('Send tap -> sending: the card never shrinks then grows back', Math.min(sendMove.up, sendMove.down) < 1, JSON.stringify(sendMove));
   check('the whole flow ran to the thank-you', res.thanked && !res.err && res.frames > 600, `${res.frames} frames${res.err ? ' ' + res.err : ''}`);
   const open = heightWays(res, '3');
   check('card screen opens in one move: the card only grows (it used to shrink ~20px and grow back when the email code arrived)', open.up > 20 && open.down < 1, JSON.stringify(open));

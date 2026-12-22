@@ -4,7 +4,7 @@
 // 21st.dev "liquid wave spinner" (the owner, 2026-12-09), redrawn for the popup.
 //
 //   root.innerHTML = waveHTML();                    // once, inside the popup's shadow root
-//   setWave(root.querySelector(".wl"), { level: .34, cap: .64, text: "Coinbase is sending your USDC" });
+//   setWave(root.querySelector(".wl"), { level: .34, cap: .64, text: "Coinbase is adding your USDC" });
 //   setWave(el, { level: 1, text: "Sent to Acme", done: true });   // fills to the top, then a check draws in
 //   setWave(el, { level: 1, done: true, check: false });           // fills to the top and stays a plain full circle
 //   el.innerHTML = glassHTML({ full: true });                       // the same glass, drawn full (the thank-you's circle)

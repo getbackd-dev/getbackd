@@ -1,4 +1,4 @@
-// Step 18: Pay by Card, never stuck (src/cardunsent.mjs, the card screen's auto-send, waiting screen and
+// Step 18: Pay by Card, never stuck (src/cardunsent.mjs, the card screen's separate Send tap, waiting screen and
 // Take My Wallet With Me, the popup's "Leave now?" ask, your-backd.example.com/wallet). Offline, with the same stand-ins
 // as step 17 (Coinbase's API, the chain's USDC balances, the devnet test wallet).
 //   A. Switch off (until the owner approves the privacy line): no record, no reminder; the card screen still
@@ -10,7 +10,7 @@
 //   D. Waiting / resume / kept routes: only the wallet's own Coinbase sign-in; Send goes to the app the card
 //      payment was for, for the amount paid
 //   E. Pages: your-backd.example.com/wallet (never framed, Coinbase's export frame allowed); Backd's code never handles a key
-//   F. In Chromium (phone light, desktop dark): auto-send after Apple Pay; X asks once; waiting screen before
+//   F. In Chromium (phone light, desktop dark): after Apple Pay the USDC stays in their wallet until they tap Send; X asks once; waiting screen before
 //      the mobile; Take My Wallet asks a fresh code, then Coinbase's frame; I've Added It signs out; /wallet page;
 //      the ending: the full glass becomes the thank-you's circle in place (phone dark, desktop light)
 import fs from 'fs';
@@ -195,8 +195,8 @@ check('10 minutes after Coinbase said done: no reminder yet', reminders().length
 _travel(25 * 60e3); await card.cardSweep(() => {});
 const mail = reminders()[0];
 check('after 30 minutes, still in the wallet: one reminder to the email Coinbase proved', reminders().length === 1 && mail.email === 'b@example.com', JSON.stringify(outbox.map(m => m.email)));
-check('the email: "Your $3 USDC is waiting", paid by card to support Acme, it\'s yours, link to your-backd.example.com/wallet',
-  mail?.subject === 'Your $3 USDC is waiting' && /You paid \$3 by card to support Acme/.test(mail.text) && /it's yours/.test(mail.text) && /\/wallet\b/.test(mail.text) && /Sent once/.test(mail.text), mail?.text);
+check('the email: "Your $3 USDC is waiting", added by card to their own wallet to support Acme, not sent yet, it\'s yours, link to your-backd.example.com/wallet',
+  mail?.subject === 'Your $3 USDC is waiting' && /You added \$3 USDC to your own wallet by card, to support Acme. It hasn't been sent to Acme./.test(mail.text) && /it's yours/.test(mail.text) && /\/wallet\b/.test(mail.text) && /Sent once/.test(mail.text), mail?.text);
 check('no wallet address, key or code in it', mail && !mail.text.includes(W.b) && !/\b\d{6}\b/.test(mail.text) && !/private key:|secret phrase:/i.test(mail.text));
 _travel(60 * 60e3); await card.cardSweep(() => {}); _travel(24 * 3600e3); await card.cardSweep(() => {});
 check('never a second reminder for the same payment', reminders().length === 1);
@@ -262,7 +262,10 @@ check('switch off: /wallet is 404 too', (await get('/wallet')).status === 404);
 process.env.BACKD_CARD_CHECKOUT = 'on';
 const fsrc = fs.readFileSync('src/card/frame-src.mjs', 'utf8'), csrc = fs.readFileSync('src/card.mjs', 'utf8') + fs.readFileSync('src/cardunsent.mjs', 'utf8');
 check('Backd\'s card code never asks for or reads a key: only Coinbase\'s export frame, no clipboard reads, no export calls of its own',
-  /createSolanaKeyExportIframe/.test(fsrc) && !/exportSolanaAccount|exportEvmAccount|clipboard\.read|navigator\.clipboard|"eject"/.test(fsrc) && !/privateKey|private_key|exportAccount/.test(csrc));
+  /createSolanaKeyExportIframe/.test(fsrc) && !/exportSolanaAccount|exportEvmAccount|clipboard\.read|"eject"/.test(fsrc) && !/privateKey|private_key|exportAccount/.test(csrc));
+// your-backd.example.com/wallet's Copy (2026-12-12): the only clipboard use is writing the wallet's public address
+check('the card code\'s only clipboard use is Copy on your-backd.example.com/wallet, writing the public address (never a read, never the key)',
+  (fsrc.match(/navigator\.clipboard/g) || []).length === 1 && /navigator\.clipboard\.writeText\(S\.addr\)/.test(fsrc) && /act === "copy-addr" && WALLET && S\.addr/.test(fsrc));
 check('the popup lets the card screen write to the clipboard (Coinbase\'s copy button inside it)', /class="cframe"[^>]*allow="clipboard-write; payment"/.test(fs.readFileSync('src/widget/backd-widget.mjs', 'utf8')));
 const built = fs.readFileSync('src/card/frame.js', 'utf8');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'card-'));
@@ -334,7 +337,8 @@ else {
   const looks = [['phone', 'light', phone('light')], ['phone', 'dark', phone('dark')], ['desk', 'light', desk('light')], ['desk', 'dark', desk('dark')]];
   const shot = async (p, name) => { if (shots) await p.waitForTimeout(500); if (shots) await p.screenshot({ path: `${shots}/${name}.png` }); };
 
-  // 1. auto-send after Apple Pay, and the X asks once
+  // 1. two separate flows (2026-12-21): after Apple Pay the USDC lands in the supporter's own wallet and
+  //    nothing is sent on without their own Send tap; the X asks once only while the USDC is still on its way
   await sql('delete from card_unsent');
   await fund(SUP, 0n);
   for (const [dev, scheme, opts] of looks) {
@@ -351,17 +355,17 @@ else {
       body: `<p>Apple Pay stand-in</p><script>setTimeout(() => parent.postMessage(JSON.stringify({ eventName: "onramp_api.commit_success" }), "*"), 300)</script>` }));
     const [t] = await Promise.all([p.waitForEvent('popup', { timeout: 10000 }).catch(() => null), f.locator('#bk >> [data-act="pay"]').click()]);
     await t?.waitForEvent('close', { timeout: 10000 }).catch(() => {});
-    await f.locator('#bk >> .sub:has-text("by itself")').waitFor({ timeout: 10000 }).catch(() => {});
+    await f.locator('#bk >> .sub:has-text("your own wallet")').waitFor({ timeout: 10000 }).catch(() => {});
     const auto = await text(f);
-    if (dev === 'phone' && scheme === 'light') check('the verify screen says the USDC goes on to the app by itself after paying (the consent)', /After you pay, your USDC goes on to Acme by itself/.test(terms), terms.slice(0, 90));
-    check(`${dev} ${scheme}: after Apple Pay (wave loader): "Coinbase is sending your USDC", "it goes on to Acme by itself", no Send tap`, /Coinbase is sending your USDC/.test(auto) && /Payment done\. Keep this open: it goes on to Acme by itself/.test(auto) && await f.locator('#bk >> [data-act="send"]').count() === 0, auto.slice(0, 160));
+    if (dev === 'phone' && scheme === 'light') check('the verify screen says the USDC goes to their own wallet, then they send it to the app', /Your USDC goes to your own wallet\. Then you send it to Acme\./.test(terms) && !/by itself/.test(terms), terms.slice(0, 90));
+    check(`${dev} ${scheme}: after Apple Pay (wave loader): "Coinbase is adding your USDC", "It goes to your own wallet", nothing about the app`, /Coinbase is adding your USDC/.test(auto) && /Payment done\. It goes to your own wallet\./.test(auto) && !/by itself|goes on to Acme/.test(auto) && await f.locator('#bk >> [data-act="send"]').count() === 0, auto.slice(0, 160));
     await shot(p, `${dev}-${scheme}-1-auto`);
     // X while it's on its way: asked once
     await p.locator('backd-support >> .card > .x').click();
     await p.locator('backd-support >> .leave:not([hidden])').waitFor({ timeout: 3000 }).catch(() => {});
     const ask = (await p.locator('backd-support >> .leave').innerText().catch(() => '')).replace(/\s+/g, ' ');
     const stillOpen = await p.evaluate(() => document.querySelector('backd-support').s.open);
-    check(`${dev} ${scheme}: X before it's sent asks "Leave now?" with Stay Until It's Sent / Leave anyway; popup stays open`, stillOpen && /Leave now\?/.test(ask) && /Stay Until It's Sent/.test(ask) && /Leave anyway/.test(ask) && /\$5/.test(ask), ask);
+    check(`${dev} ${scheme}: X while the USDC is on its way asks "Leave now?" with Stay Until It Arrives / Leave anyway; popup stays open`, stillOpen && /Leave now\?/.test(ask) && /Stay Until It Arrives/.test(ask) && /on its way to your own wallet/.test(ask) && /Leave anyway/.test(ask) && /\$5/.test(ask), ask);
     await shot(p, `${dev}-${scheme}-2-leave`);
     await p.locator('backd-support >> [data-act="stay"]').click();
     const stayed = await p.evaluate(() => document.querySelector('backd-support').s.open) && await p.locator('backd-support >> .leave').isHidden() && /Payment done/.test(await text(f));
@@ -369,14 +373,24 @@ else {
     const closed = !(await p.evaluate(() => document.querySelector('backd-support').s.open));
     check(`${dev} ${scheme}: Stay keeps the card screen going (not reloaded); the second X closes (asked once)`, stayed && closed);
     if (dev === 'desk' && scheme === 'dark') {
-      // the card screen keeps going while the page stays open: USDC lands -> sent by itself (no tap)
+      // the card screen keeps going while the page stays open: USDC lands -> the funding flow ends; nothing is signed
       const before = cdpSeen.length;
       await fund(SUP, 5_000_000n);
       await p.evaluate(() => document.querySelector('backd-support').open());
       await f.locator('#bk >> [data-act="send"]').waitFor({ timeout: 15000 }).catch(() => {});
+      await p.waitForTimeout(2500); // long enough that an automatic send would have started
+      const landed = await text(f), signedAlone = cdpSeen.slice(before).some(x => /sign|wallet-secrets/i.test(x));
+      check('USDC lands: "Added to your wallet", Send to Acme waits for the supporter\'s tap, and nothing is signed without it (two separate flows)',
+        !signedAlone && /Added to your wallet/.test(landed) && /Send to Acme/.test(landed) && /From your wallet/.test(landed), `${signedAlone} ${landed.slice(0, 140)}`);
+      await p.locator('backd-support >> .card > .x').click(); await p.waitForTimeout(200);
+      const noAsk = await p.locator('backd-support >> .leave').isHidden() && !(await p.evaluate(() => document.querySelector('backd-support').s.open));
+      check('...and once it has landed the X closes without asking (sending it on is their own choice)', noAsk);
+      await p.evaluate(() => document.querySelector('backd-support').open());
+      await f.locator('#bk >> [data-act="send"]').click().catch(() => {});
+      await f.locator('#bk >> .err:not(:empty)').waitFor({ timeout: 15000 }).catch(() => {});
       const signAsked = cdpSeen.slice(before).some(x => /sign|wallet-secrets/i.test(x));
       const after = await text(f);
-      check('USDC lands: the screen asks the wallet to sign the Backd payment by itself (no tap); the stand-in can\'t sign, so the Send button takes over with a safe reason',
+      check('...tapping Send to Acme asks the wallet to sign the Backd payment; the stand-in can\'t sign, so the Send button stays with a safe reason',
         signAsked && /Send to Acme/.test(after) && /safe in your own wallet|USDC stays in your wallet/.test(after), `${signAsked} ${after.slice(0, 140)}`);
       await fund(SUP, 0n);
     }
@@ -454,7 +468,7 @@ else {
     await p.goto(`${base}/wallet`);
     await p.locator('#bk >> #wmail').waitFor({ timeout: 15000 });
     const bg = await p.evaluate(() => getComputedStyle(document.body).backgroundColor);
-    check(`/wallet (${dev}${dev === 'desk' ? ', light system setting' : ''}): dark, Backd mark, asks for the email first`, bg === 'rgb(10, 10, 11)' && await p.locator('#bk >> .brand svg').count() === 1 && /Confirm it's you/.test(await p.locator('#bk >> .card').innerText()), bg);
+    check(`/wallet (${dev}${dev === 'desk' ? ', light system setting' : ''}): dark, Backd mark, asks for the email first`, bg === 'rgb(10, 10, 11)' && await p.locator('#bk >> a.brand[href="/"] svg.wordmark').count() === 1 && /Confirm it's you/.test(await p.locator('#bk >> .card').innerText()), bg);
     await shot(p, `wallet-${dev}-1-email`);
     await p.locator('#bk >> #wmail').fill('sam@example.com');
     await p.locator('#bk >> [data-form="wmail"] .bk-btn').click();
@@ -463,7 +477,58 @@ else {
     await p.locator('#bk >> [data-act="take"]').waitFor({ timeout: 10000 }).catch(() => {});
     const wt = (await p.locator('#bk >> .card').innerText()).replace(/\s+/g, ' ');
     check(`/wallet (${dev}): after Coinbase's code, the same waiting screen: Send to Acme, Take My Wallet With Me`, /Send to Acme/.test(wt) && /Take My Wallet With Me/.test(wt) && /card payment to Acme/.test(wt), wt.slice(0, 140));
+    check(`/wallet (${dev}): the wallet's whole address is shown (from Coinbase's sign-in), one tap selects it`,
+      (await p.locator('#bk >> code.full').innerText().catch(() => '')) === SUP && /Wallet address Solana/.test(wt), wt.slice(0, 200));
     await shot(p, `wallet-${dev}-2-waiting`);
+    // Second look for Coinbase (2026-12-12): on test money the address says which network it is on, and the signed-in
+    // wallet screen has a way out (Sign out: Coinbase's sign-out, then the email step again, with nothing of the wallet left on screen)
+    check(`/wallet (${dev}): on test money the address is labelled "Solana devnet", with the Solana mark`, /Wallet address Solana devnet/.test(wt) && await p.locator('#bk >> .net svg.sol').count() === 1, wt.slice(0, 200));
+    // A tester 2026-12-12 ("use logo and icons where you can"): USDC mark by the balance, Phantom and Solflare icons, a copy icon
+    check(`/wallet (${dev}): the USDC mark beside the balance, Phantom and Solflare's icons, Sign out with its icon at the foot`,
+      await p.locator('#bk >> .wbal svg.usdc[aria-label="USDC"]').count() === 1 && await p.locator('#bk >> .apps img[src="/widget/wallet-phantom.svg"]').count() === 1
+        && await p.locator('#bk >> .apps img[src="/widget/wallet-solflare.svg"]').count() === 1 && await p.locator('#bk >> .wfoot .out svg').count() === 1);
+    await p.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base }).catch(() => {});
+    await p.locator('#bk >> [data-act="copy-addr"]').click();
+    await p.locator('#bk >> .icbtn.done').waitFor({ timeout: 3000 }).catch(() => {});
+    const clip = await p.evaluate(() => navigator.clipboard.readText()).catch(() => '');
+    check(`/wallet (${dev}): the copy icon copies the whole address and shows a check`, clip === SUP && await p.locator('#bk >> .icbtn.done[aria-label="Address copied"]').count() === 1, clip);
+    const outBefore = cdpSeen.length;
+    await p.locator('#bk >> [data-act="other-email"]').click();
+    await p.locator('#bk >> #wmail').waitFor({ timeout: 10000 }).catch(() => {});
+    const so = (await p.locator('#bk >> .card').innerText()).replace(/\s+/g, ' ');
+    check(`/wallet (${dev}): Sign out on the wallet screen signs out of Coinbase and goes back to the email step (no address, no amount left)`,
+      /The email you paid with/.test(so) && !so.includes(SUP) && !/USDC/.test(so) && cdpSeen.slice(outBefore).some(x => /auth\/logout/.test(x)), so.slice(0, 160));
+    await p.context().close();
+  }
+  // 3b. your-backd.example.com/wallet with nothing in it (the card payment went on to the app): the wallet is still shown,
+  // with its address and Take My Wallet With Me. It used to say "Nothing is waiting" and stop there.
+  for (const [dev, , opts] of [looks[1], looks[2]]) {
+    await sql('delete from card_unsent'); await fund(SUP, 0n);
+    const p = await page(opts);
+    await p.goto(`${base}/wallet`);
+    await p.locator('#bk >> #wmail').waitFor({ timeout: 15000 });
+    await p.locator('#bk >> #wmail').fill('sam@example.com');
+    await p.locator('#bk >> [data-form="wmail"] .bk-btn').click();
+    await p.locator('#bk >> #ccode:not([disabled])').waitFor({ timeout: 10000 });
+    await p.locator('#bk >> #ccode').fill('000000');
+    await p.locator('#bk >> [data-act="take"]').waitFor({ timeout: 10000 }).catch(() => {});
+    const et = (await p.locator('#bk >> .card').innerText()).replace(/\s+/g, ' ');
+    check(`/wallet (${dev}), empty wallet: still shows the wallet: $0 USDC, its whole address, Take My Wallet With Me; no Send, no "Nothing is waiting"`,
+      /\$0/.test(et) && /yours to keep/.test(et) && (await p.locator('#bk >> code.full').innerText().catch(() => '')) === SUP && /Take My Wallet With Me/.test(et)
+        && !/Send to/.test(et) && !/Nothing is waiting/.test(et), et.slice(0, 200));
+    check(`/wallet (${dev}), empty wallet: Sign out is offered under the wallet`, /Secured by.*Sign out$/.test(et) && await p.locator('#bk >> [data-act="other-email"]').count() === 1, et.slice(-60));
+    await shot(p, `wallet-${dev}-3-empty`);
+    await p.locator('#bk >> [data-act="take"]').click();
+    await p.locator('#bk >> #ccode:not([disabled])').waitFor({ timeout: 10000 }).catch(() => {});
+    await p.locator('#bk >> #ccode').fill('000000');
+    await p.locator('#bk >> .cbf iframe').waitFor({ timeout: 10000 }).catch(() => {});
+    await p.waitForTimeout(500);
+    const cbFrame = p.frames().find(x => x.url().startsWith('https://secure-wallet.cdp.coinbase.com'));
+    const asked = cbFrame ? await cbFrame.title() : '';
+    const tk = (await p.locator('#bk >> .card').innerText()).replace(/\s+/g, ' ');
+    check(`/wallet (${dev}), empty wallet: Take My Wallet asks a fresh code, then Coinbase's own export frame for this wallet; no "$0 USDC comes with it"`,
+      asked === `asked:${SUP}:solana` && /Add it to Phantom or Solflare\./.test(tk) && !/comes with it/.test(tk), `${asked} | ${tk.slice(0, 120)}`);
+    await shot(p, `wallet-${dev}-4-empty-take`);
     await p.context().close();
   }
   // 4. The ending (2026-12-10): once the glass is completely white, the thank-you's circle is that same circle,
@@ -489,7 +554,7 @@ else {
       body: `<p>Apple Pay stand-in</p><script>setTimeout(() => parent.postMessage(JSON.stringify({ eventName: "onramp_api.commit_success" }), "*"), 300)</script>` }));
     const [t] = await Promise.all([p.waitForEvent('popup', { timeout: 10000 }).catch(() => null), f.locator('#bk >> [data-act="pay"]').click()]);
     await t?.waitForEvent('close', { timeout: 10000 }).catch(() => {});
-    await f.locator('#bk >> .sub:has-text("by itself")').waitFor({ timeout: 10000 }).catch(() => {});
+    await f.locator('#bk >> .sub:has-text("your own wallet")').waitFor({ timeout: 10000 }).catch(() => {});
     await p.evaluate(() => { // every frame: the card, the card screen's glass (same origin here), the thank-you's circle
       const w = document.querySelector('backd-support'), sr = w.shadowRoot, log = window.__end = [];
       const r4 = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(v => +v.toFixed(2)); };
@@ -504,6 +569,9 @@ else {
       requestAnimationFrame(loop);
     });
     await fund(SUP, 5_000_000n);
+    // funding done: the supporter's own tap on Send to Acme starts the payment (two separate flows)
+    await f.locator('#bk >> [data-act="send"]:not([disabled])').waitFor({ timeout: 15000 }).catch(() => {});
+    await f.locator('#bk >> [data-act="send"]').click().catch(() => {});
     await p.locator('backd-support >> h2:has-text("Thank you for your support")').waitFor({ timeout: 30000 }).catch(() => {});
     await p.waitForFunction(() => window.__end.filter(x => x.step === 'done').length > 90, null, { timeout: 10000 }).catch(() => {});
     const end = await p.evaluate(() => window.__end);

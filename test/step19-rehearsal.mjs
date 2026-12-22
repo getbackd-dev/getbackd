@@ -234,7 +234,7 @@ check('Coinbase is never asked about a rehearsal order', !calls.some(c => c.path
 rec = (await sql('select * from card_unsent where order_id = $1', [o.orderId]))[0];
 check('the record is now "paid"', rec && rec.paid_at != null);
 st = await post('/v1/card/order-status', { ...r.link, orderId: o.orderId });
-check('then "ready" (the card screen sends it on by itself); USDC sent once only', st.status === 'ready' && sent.length === 1);
+check('then "ready" (the card screen shows it in their wallet; Send to the app is their own tap); USDC sent once only', st.status === 'ready' && sent.length === 1);
 const linkRow = (await sql('select status from pay_links where reference = $1', [r.link.reference]))[0];
 const paidRows = await sql("select count(*)::int as n from pay_links where status <> 'pending' and app = $1", [DEMO_APP_ID]).catch(() => [{ n: -1 }]);
 check('"done" grants nothing: the payment link stays open until real USDC reaches the app on chain (normal matching)', linkRow?.status === 'pending' && paidRows[0].n === 0, JSON.stringify({ linkRow, paid: paidRows[0].n }));

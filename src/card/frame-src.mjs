@@ -5,20 +5,29 @@
 // "Pay by Card" unlocks. Apple Pay opens in a short Backd tab (/card/pay) that closes itself; then
 // "Send to <app>" signs the usual Backd payment with the supporter's own Coinbase wallet.
 //
+// Two separate flows: 1) FUNDING: Pay by Card buys USDC into the supporter's own wallet and ends there, on a finished
+// "Added to your wallet" screen. 2) PAYMENT: only the supporter's own tap on "Send to <app>" signs the payment to the app.
+// Nothing is ever sent on without that tap.
+//
 // Only Coinbase's own sign-in is used (email code). Never custom auth, never delegated signing: Backd
 // can't act for the supporter's wallet. The amount and email come from Backd's server, not the host page.
 // To the popup around it, this screen only ever says: its height, "back", "sent", and whether a paid card
 // payment is still being sent ("busy", so the popup's X asks once before leaving).
 //
-// Never stuck (2026-12-09): after Apple Pay the USDC is sent on to the app by itself the moment it lands (the
-// Pay by Card tap is the consent; the fine print says so). If the supporter leaves first, the USDC waits in
+// Never stuck (2026-12-09): after Apple Pay the USDC lands in the supporter's own wallet; sending it to the app is
+// their own separate tap (above). If the supporter leaves first, the USDC waits in
 // their own wallet: the next time they sign in here (or on your-backd.example.com/wallet, from the one reminder email)
 // a waiting screen offers "Send to <app>" or "Take My Wallet With Me". Taking the wallet always asks a fresh
 // Coinbase email code, then shows Coinbase's own export frame (secure-wallet.cdp.coinbase.com): the key goes
 // from Coinbase's frame straight to the clipboard and never passes through this page's code.
 // The same file runs your-backd.example.com/wallet (body data-page="wallet"): no popup, no payment link, email first.
+// There any card supporter, after Coinbase's email code, sees their card wallet: its full address, the USDC in it,
+// and Take My Wallet With Me, even when it is empty: it is theirs, so
+// they can always see it and export its key. That screen also has Sign out, and on test money its address says
+// "Solana devnet", so anyone who looks it up looks on the right network.
 import { initialize, signInWithEmail, verifyEmailOTP, getCurrentUser, getAccessToken, signSolanaTransaction, signOut, isSignedIn, createSolanaKeyExportIframe } from "@coinbase/cdp-core";
 import { ICON, DARK, baseCSS, cardCSS, CARD_ICON, SECURED, SECURED_AP, cardSkeleton } from "../widget/popup-style.mjs";
+import { BACKD_LOGO, USDC, SOLANA } from "./wallet-marks.mjs";
 import { waveCSS, waveHTML, setWave } from "../widget/wave-loader.mjs";
 import { APPLE_PAY_SVG } from "../widget/apple-pay-mark.mjs";
 
@@ -67,7 +76,7 @@ const tell = (msg) => { if (parentOrigin && parent !== window) parent.postMessag
 
 const S = { phase: "load", amount: null, email: "", app: "", ev: false, flowId: null, pv: false, phone: null, smsId: null, smsTo: null,
   err: "", busy: false, orderId: null, link: null, terms: null,
-  paid: false,     // Apple Pay said paid (or Coinbase did): from here on the USDC is sent by itself
+  paid: false,     // Apple Pay said paid (or Coinbase did): the USDC is on its way to the supporter's own wallet
   remind: false,   // Backd keeps a record and emails one reminder if it isn't sent (server's switch)
   wait: null,      // what waits in the wallet: {held, record}
   target: null,    // sending a waiting card payment with another payment link: {a, r, c, app, amount}
@@ -170,6 +179,9 @@ ${waveCSS}
 .keybox { align-self: stretch; display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 14px; background: var(--bk-input); border: 1px solid var(--bk-border); }
 .addr2 { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--bk-muted); }
 .addr2 code { font: 500 13px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--bk-text); }
+.addrbox { gap: 6px; text-align: left; }
+.addrbox .addr2 { font-size: 12.5px; }
+.addrbox code.full { font: 500 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--bk-text); word-break: break-all; text-wrap: balance; -webkit-user-select: all; user-select: all; }
 .cbf { min-height: 46px; border-radius: 999px; display: grid; place-items: center; }
 .cbf iframe { width: 100%; border: 0; background: transparent; color-scheme: normal; }
 .cbf .wait { font-size: 13px; }
@@ -214,10 +226,45 @@ ${waveCSS}
 .tsp.one { padding-bottom: 16px; } /* one way out (Back), no link under it: the same space below the button as above the tag */
 @media (prefers-reduced-motion: reduce) { .tsheet .veil, .tsp, .tsheet.on .tsp { transition: none; } .tsp .err:not(:empty) { animation: none; } }
 ` + (WALLET ? `
-:host { max-width: 380px; margin: 0 auto; padding: 28px 16px; background: transparent; }
-.brand { display: flex; justify-content: center; margin-bottom: 18px; color: var(--bk-text); }
-.brand svg { width: 18px; height: 24px; }
-.card { max-height: none; padding: 20px 16px 16px; }
+/* your-backd.example.com/wallet (2026-12-12, "use logo and icons where you can"): Backd's full logo on top, the USDC mark
+   beside the balance, the Solana mark on the network, Phantom and Solflare's own icons, a copy icon, Coinbase's wordmark
+   and Sign out on one quiet line at the foot. The card wears the popup's soft static glow. */
+:host { max-width: 400px; margin: 0 auto; padding: 36px 16px 28px; background: transparent; }
+.brand { display: flex; justify-content: center; width: max-content; margin: 0 auto 28px; color: var(--bk-text); text-decoration: none; border-radius: 6px; }
+.brand:focus-visible { outline: 2px solid var(--bk-muted); outline-offset: 6px; }
+.brand .wordmark { height: 26px; width: auto; display: block; }
+.shell { position: relative; isolation: isolate; }
+.shell::before { content: ""; position: absolute; inset: 6px; z-index: -1; border-radius: 18px; filter: blur(14px); opacity: .55;
+  background: linear-gradient(120deg, hsl(0 100% 63%), hsl(270 100% 63%), hsl(210 100% 63%), hsl(195 100% 63%), hsl(90 100% 63%)); }
+.card { max-height: none; padding: 24px 20px 14px; }
+.wbal { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 4px 0 2px; }
+.wbal .usdc { width: 36px; height: 36px; flex: none; }
+.wbal .price { padding: 0; }
+.wbal .price b { font-size: 40px; }
+.addrbox { gap: 10px; padding: 12px 12px 12px 14px; }
+.addrbox .addr2 { font-size: 12.5px; }
+.net { display: inline-flex; align-items: center; gap: 6px; color: var(--bk-text); font-weight: 500; white-space: nowrap; }
+.net .sol { width: 13px; height: 13px; flex: none; }
+.arow { display: flex; align-items: center; gap: 10px; }
+.arow code.full { flex: 1; min-width: 0; }
+.icbtn { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--bk-border);
+  background: var(--bk-card); color: var(--bk-text); cursor: pointer; padding: 0; transition: border-color .15s ease, color .15s ease; }
+.icbtn:hover { border-color: var(--bk-muted); }
+.icbtn:active { transform: translateY(1px); }
+.icbtn:focus-visible { outline: 2px solid var(--bk-muted); outline-offset: 2px; }
+.icbtn svg { width: 16px; height: 16px; }
+.icbtn.done { color: #4ADE80; }
+.apps { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 14px; margin: 0; font-size: 12.5px; color: var(--bk-muted); }
+.apps span.app { display: inline-flex; align-items: center; gap: 6px; color: var(--bk-text); font-weight: 500; }
+.apps img { width: 18px; height: 18px; border-radius: 5px; display: block; }
+.wfoot { align-self: stretch; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--bk-border); }
+.wfoot .sec { margin: 0; }
+.wfoot .out { display: inline-flex; align-items: center; gap: 6px; padding: 6px 2px; border: none; background: transparent; color: var(--bk-muted);
+  font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; border-radius: 6px; transition: color .15s ease; }
+.wfoot .out:hover { color: var(--bk-text); }
+.wfoot .out:focus-visible { outline: 2px solid var(--bk-muted); outline-offset: 2px; }
+.wfoot .out svg { width: 15px; height: 15px; }
+@media (prefers-reduced-motion: reduce) { .icbtn, .wfoot .out { transition: none; } }
 ` : "");
 const view = document.createElement("div");
 root.append(style, view);
@@ -303,6 +350,14 @@ const LIFE_WAIT = `<p class="fine life skw" aria-hidden="true"><i class="sl" sty
 // "Not you? · Back" under the codes and under Coinbase's Apple Pay button: the same line on both screens, so nothing in it moves.
 const foot = () => `<div class="cfoot1">${S.ev || S.pv ? `<button type="button" class="link" data-act="not-you">Not you?</button><span class="dot" aria-hidden="true">·</span>` : ""}<button type="button" class="link" data-act="back">Back</button></div>`;
 const back = `<div class="cfoot1"><button type="button" class="link" data-act="back">Back</button></div>`;
+// your-backd.example.com/wallet: the way out of the signed-in wallet screen (Coinbase sign-out, back to the email step)
+const OUT_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l-5-5 5-5"/><path d="M5 12h11"/></svg>`;
+const COPY_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="12" height="12" rx="2.5"/><path d="M15.5 8.5V6a2.5 2.5 0 0 0-2.5-2.5H6A2.5 2.5 0 0 0 3.5 6v7A2.5 2.5 0 0 0 6 15.5h2.5"/></svg>`;
+// your-backd.example.com/wallet: Backd's full logo (back to the home page) over the glowing card
+const WALLET_WRAP = (inner) => `<a class="brand" href="/" aria-label="Backd home">${BACKD_LOGO}</a><div class="shell"><div class="card">${inner}</div></div>`;
+// your-backd.example.com/wallet's foot: Secured by Coinbase on the left, Sign out (Coinbase sign-out, back to the email step) on the right
+const WFOOT = `<div class="wfoot">${SECURED}<button type="button" class="out" data-act="other-email">${OUT_IC}Sign out</button></div>`;
+const PHANTOM_SOLFLARE = `<span class="app"><img src="/widget/wallet-phantom.svg" alt="" width="18" height="18">Phantom</span><span class="app"><img src="/widget/wallet-solflare.svg" alt="" width="18" height="18">Solflare</span>`;
 
 // After a wrong code, that field is emptied so the next try starts clean.
 const clearField = () => { if (!S.clear) return; const i = view.querySelector(`input[name="${S.clear}"]`); if (i) i.value = ""; S.clear = null; };
@@ -323,7 +378,7 @@ const codeField = (label) => `<div class="fld"><label for="ccode">${label}</labe
       ${S.flowId ? `<p class="fine life">Code works for 10 minutes · <button type="button" class="link" data-act="new-email-code">Send a new code</button></p>` : LIFE_WAIT}</div>`;
 // The take screen is drawn once and then only switched (Coinbase's frame inside it must not be redrawn).
 const takeHTML = () => `<div class="step center take"><span class="sr" role="heading" aria-level="2">Take your wallet with you</span>
-      <div class="head"><h2>Take your wallet with you</h2><p>Add it to Phantom or Solflare. Your <b style="color:var(--bk-text);font-weight:600">$${esc(money(heldInfo().amount))} USDC</b> comes with it.</p></div>
+      <div class="head"><h2>Take your wallet with you</h2><p>Add it to Phantom or Solflare.${Number(heldInfo().amount) > 0 ? ` Your <b style="color:var(--bk-text);font-weight:600">$${esc(money(heldInfo().amount))} USDC</b> comes with it.` : ""}</p></div>
       <div class="keybox">
         <div class="addr2"><span>Your wallet</span><code>${esc(shortAddr(S.addr))}</code></div>
         <div class="cbf"><div class="wait" role="status">${ICON.spin} Asking Coinbase</div></div>
@@ -346,8 +401,9 @@ const syncTake = () => {
   q(".err").textContent = S.err || "";
   mountExport();
 };
-// Busy = a paid card payment is still being sent: the popup's X then asks once, and leaving the page asks too.
-const isBusy = () => (S.phase === "apple" && S.paid) || (S.phase === "sending" && S.auto);
+// Busy = a paid card payment's USDC is still on its way to the supporter's wallet: the popup's X then asks once, and
+// leaving the page asks too. Once it has landed nothing is asked: sending it on is the supporter's own choice.
+const isBusy = () => S.phase === "apple" && S.paid;
 let wasBusy = false;
 const tellBusy = () => { const b = isBusy(); if (b !== wasBusy) { wasBusy = b; tell({ busy: b, remind: S.remind }); } };
 addEventListener("beforeunload", (e) => { if (isBusy()) { e.preventDefault(); e.returnValue = ""; } });
@@ -367,21 +423,22 @@ let TRUST_PAID = TRUST_MARK; // refreshed by waiting() on every draw
 // the next stage's level, so the glass never claims a step early). It is full, with the check, only once the
 // popup has confirmed the payment (phase "confirmed", told by the popup after Backd says paid).
 // A tester 2026-12-10: it must "truly start very low and go all the way to full". On Backd's own pages the glass is
-// born at "Coinbase is sending your USDC" (Apple Pay was in the popup), where it used to rise straight to a third, so
+// born at "Coinbase is adding your USDC" (Apple Pay was in the popup), where it used to rise straight to a third, so
 // every first level is now a sliver at the bottom and the liquid climbs from there, slowly, the whole way up.
 function waiting() {
   const app = esc(S.app);
   TRUST_PAID = REHEARSAL || S.rhNow ? SECURED : TRUST_PAID_CARD;
   if (S.phase === "apple" && !S.paid) return { k: "apple", level: .04, cap: .16, creep: 25, text: "Waiting for your payment", trust: TRUST_MARK, foot: true,
     sub: S.link ? `<button type="button" class="link" data-act="reopen">Open the payment again</button>` : "" };
-  // paid: from here the USDC goes on to the app by itself, the moment it lands (no Send tap)
-  if (S.phase === "apple") return { k: "paid", level: .08, cap: .5, creep: 14, text: REHEARSAL || S.rhNow ? "Test wallet is sending your USDC" : "Coinbase is sending your USDC", sub: REHEARSAL ? `Rehearsal: the card step is skipped. Keep this open: it goes on to ${app} by itself.` : S.rhNow ? `Test payment. Keep this open: it goes on to ${app} by itself.` : `Payment done. Keep this open: it goes on to ${app} by itself.`, trust: TRUST_PAID, foot: true };
+  // paid: the USDC is on its way to the supporter's OWN wallet; this funding flow ends there (nothing is sent on by itself)
+  if (S.phase === "apple") return { k: "paid", level: .08, cap: .5, creep: 14, text: REHEARSAL || S.rhNow ? "Test wallet is adding your USDC" : "Coinbase is adding your USDC", sub: REHEARSAL ? "Rehearsal: the card step is skipped. It goes to your own wallet." : S.rhNow ? "Test payment. It goes to your own wallet." : "Payment done. It goes to your own wallet.", trust: TRUST_PAID, foot: true };
   if (S.phase === "sending") { const to = S.target?.app || S.app, amt = S.target?.amount ?? S.amount;
-    return { k: "sending", level: .56, cap: .84, creep: 5, text: `Sending $${money(amt)} to ${to}`, sub: S.auto ? "Nothing to tap. Keep this open a few seconds." : "", trust: S.auto ? TRUST_PAID : SECURED }; }
-  if (S.phase === "ready") return S.busy ? { k: "sending", level: .56, cap: .84, creep: 5, text: `Sending $${money(S.amount)} to ${S.app}`, trust: TRUST_PAID,
-    act: `<button type="button" class="bk-btn" data-act="send" disabled>${ICON.spin}Send to ${app}</button><p class="fine c">No network fee for you</p>` }
-    : { k: "ready", level: .56, text: "Your USDC is in your wallet", trust: TRUST_PAID,
-    act: `<button type="button" class="bk-btn" data-act="send">Send to ${app}</button><p class="fine c">No network fee for you</p>` };
+    return { k: "sending", level: .56, cap: .84, creep: 5, text: `Sending $${money(amt)} to ${to}`, sub: "From your wallet. Keep this open a few seconds.", trust: SECURED }; }
+  // Funding done: the USDC is in the supporter's own wallet. Paying the app is a separate step, their own tap.
+  if (S.phase === "ready") { const sending = S.busy;
+    return sending ? { k: "sending", level: .56, cap: .84, creep: 5, text: `Sending $${money(S.amount)} to ${S.app}`, sub: "From your wallet. Keep this open a few seconds.", trust: SECURED }
+    : { k: "ready", level: .5, text: "Added to your wallet", sub: `$${money(S.amount)} USDC is yours. Send it when you're ready.`, trust: SECURED,
+    act: `<button type="button" class="bk-btn" data-act="send">Send to ${app}</button><p class="fine c">From your wallet · No network fee</p>` }; }
   if (S.phase === "sent") return { k: "sent", level: .87, cap: .95, creep: 4, text: "Confirming payment", trust: TRUST_PAID, onShow: "sent" };
   if (S.phase === "confirmed") return { k: "done", level: 1, done: true, text: `Sent to ${S.target?.app || S.app}`, trust: TRUST_PAID };
   return null;
@@ -407,7 +464,7 @@ const subLine = (html) => {
 // Pacing (2026-12-09: quick steps made the popup "flash through the flow"). Every loader stage stays on
 // screen at least STAGE_MS and is shown in order, even when the payment moves on faster; a form, error or
 // done screen follows as soon as the stage before it has had its time. Only what is shown waits: the payment,
-// the polling and auto-send all run at their own pace.
+// the polling and the sending all run at their own pace.
 const STAGE_MS = 1200, SPIN_MS = 700;
 // The full glass is seen plain and full this long, then the popup's thank-you takes it over in place (FULL_HOLD_MS):
 // its circle is drawn exactly over this glass, the same circle, and the check draws in there (2026-12-10: "it
@@ -455,7 +512,7 @@ function payButton(ok) {
 const cbHTML = () => { const t = S.terms || {};
   return `<div class="step center"><span class="sr" role="heading" aria-level="2">Pay by Card</span>${price()}${tick(maskEmail(S.email), "mail")}${tick(last4(S.phone), "phone")}<div class="err" role="alert"></div>
       <div class="cardopt"><div class="slot"><div class="ph bk-btn busy codes tall" role="status">${ICON.spin}<span>Getting Your Payment Ready</span></div></div>${SECURED}</div>${S.testOrderUsd ? testOrderLine().replace('class="fine c tst"', 'class="fine c tst cbpay-new"') : ""}
-      <p class="fine terms">After you pay, your USDC goes on to ${esc(S.app)} by itself. By paying you agree to Coinbase's <a href="${esc(t.guest)}" target="_blank" rel="noopener">Guest Checkout Terms</a>, <a href="${esc(t.user)}" target="_blank" rel="noopener">User Agreement</a> and <a href="${esc(t.privacy)}" target="_blank" rel="noopener">Privacy Policy</a>.</p>
+      <p class="fine terms">Your USDC goes to your own wallet. Then you send it to ${esc(S.app)}. By paying you agree to Coinbase's <a href="${esc(t.guest)}" target="_blank" rel="noopener">Guest Checkout Terms</a>, <a href="${esc(t.user)}" target="_blank" rel="noopener">User Agreement</a> and <a href="${esc(t.privacy)}" target="_blank" rel="noopener">Privacy Policy</a>.</p>
       ${TESTLINK ? RHGO.replace('class="fine c rhgo"', 'class="fine c rhgo cbpay-new"') : ""}
       ${foot()}</div>`; };
 const RHGO = `<p class="fine c rhgo">Card step not working yet? <button type="button" class="link" data-act="rehearse">Continue on test money</button></p>`;
@@ -565,7 +622,7 @@ function draw(w, e = "") {
     const covered = sheet.classList.contains("on");
     if (!view.querySelector(".wl")) {
       const step = `<div class="step center"><span class="sr" role="heading" aria-level="2">Pay by Card</span><div class="pslot"></div>${waveHTML()}<p class="sub"></p><div class="wslot"></div><div class="wact"></div><div class="trust"></div><div class="fslot"></div></div>`;
-      view.innerHTML = WALLET ? `<div class="brand">${ICON.mark}</div><div class="card">${step}</div>` : step;
+      view.innerHTML = WALLET ? WALLET_WRAP(step) : step;
       if (!covered) view.querySelector(".step").classList.add("fade");
       view.dataset.html = "";
     }
@@ -606,14 +663,19 @@ function draw(w, e = "") {
     html = `<div class="step center"><span class="sr" role="heading" aria-level="2">Pay by Card</span>${price()}${mail}${phone}${err()}
       ${REHEARSAL || S.rhNow ? REHEARSAL_LINE : ""}<div class="cardopt">${payButton(ok)}${ok && !pill ? SECURED_AP : SECURED}</div>${pill ? room(testOrderLine(Number(S.amount) > S.testMax ? S.testMax : 0)) : ""}
       ${TESTLINK && ok && S.orderFailed && S.err && !S.rhNow ? RHGO : ""}
-      <p class="fine terms">After you pay, your USDC goes on to ${esc(S.app)} by itself. By continuing you agree to Coinbase's <a href="${esc(t.guest)}" target="_blank" rel="noopener">Guest Checkout Terms</a>, <a href="${esc(t.user)}" target="_blank" rel="noopener">User Agreement</a> and <a href="${esc(t.privacy)}" target="_blank" rel="noopener">Privacy Policy</a>.</p>
+      <p class="fine terms">Your USDC goes to your own wallet. Then you send it to ${esc(S.app)}. By continuing you agree to Coinbase's <a href="${esc(t.guest)}" target="_blank" rel="noopener">Guest Checkout Terms</a>, <a href="${esc(t.user)}" target="_blank" rel="noopener">User Agreement</a> and <a href="${esc(t.privacy)}" target="_blank" rel="noopener">Privacy Policy</a>.</p>
       ${pill && TESTLINK ? room(RHGO) : ""}
       ${foot()}</div>`;
   }
   else if (S.phase === "waiting") {
-    const w = heldInfo();
-    html = `<div class="step center"><span class="sr" role="heading" aria-level="2">Your USDC is waiting</span><div class="price"><b>$${esc(money(w.amount))}</b><span>USDC</span></div>
-      <p class="held">${w.when ? `is still in your wallet from your card payment to ${esc(w.app)} on ${esc(dayOf(w.when))}. It's yours.` : `is in your wallet from a card payment. It's yours.`}</p>${err()}
+    const w = heldInfo(), some = Number(w.amount) > 0;
+    // your-backd.example.com/wallet shows the whole address (tap selects it all): the wallet's details, not only what waits in it
+    // (Copy writes only this public address; the key itself is only ever in Coinbase's own frame.)
+    const addr = WALLET && S.addr ? `<div class="keybox addrbox"><div class="addr2"><span>Wallet address</span><span class="net">${SOLANA}Solana${S.sandbox ? " devnet" : ""}</span></div>
+      <div class="arow"><code class="full">${esc(S.addr)}</code><button type="button" class="icbtn${S.addrCopied ? " done" : ""}" data-act="copy-addr" aria-label="${S.addrCopied ? "Address copied" : "Copy address"}">${S.addrCopied ? ICON.check : COPY_IC}</button></div></div>` : "";
+    const bal = `<div class="price"><b>$${esc(money(w.amount))}</b><span>USDC</span></div>`;
+    html = `<div class="step center"><span class="sr" role="heading" aria-level="2">${WALLET ? "Your card wallet" : "Your USDC is waiting"}</span>${WALLET ? `<div class="wbal">${USDC}${bal}</div>` : bal}
+      <p class="held">${w.when ? `is still in your wallet from your card payment to ${esc(w.app)} on ${esc(dayOf(w.when))}. It's yours.` : some ? `is in your wallet from a card payment. It's yours.` : `in your card wallet right now. The wallet is yours to keep.`}</p>${addr}${err()}
       ${w.send ? `<div class="pair">
         <button type="button" class="bk-btn" data-act="send-waiting" ${S.busy ? "disabled" : ""}>${S.busy ? `${ICON.spin} Sending to ${esc(w.app)}` : `Send to ${esc(w.app)}`}</button>
         <p class="fine c under">No network fee · Supporter access for 30 days</p>
@@ -621,26 +683,24 @@ function draw(w, e = "") {
       <div class="or">or</div>` : ""}
       <div class="pair">
         <button type="button" class="bk-btn alt" data-act="take" ${S.busy ? "disabled" : ""}>${WALLET_IC}Take My Wallet With Me</button>
-        <p class="fine c under">Keep the USDC in Phantom or Solflare</p>
+        ${WALLET ? `<p class="apps">${some ? "Keep it in" : "Use it in"} ${PHANTOM_SOLFLARE}</p>` : `<p class="fine c under">${some ? "Keep the USDC in Phantom or Solflare" : "Use it in Phantom or Solflare"}</p>`}
       </div>
-      ${SECURED}${WALLET ? "" : back}</div>`;
-  } else if (S.phase === "wsign") html = `<div class="step center"><div class="head"><h2>Your card payment</h2><p>Confirm it's you to see your card payment.</p></div>
+      ${WALLET ? WFOOT : SECURED + back}</div>`;
+  } else if (S.phase === "wsign") html = `<div class="step center"><div class="head"><h2>Your card wallet</h2><p>Confirm it's you to see your card wallet.</p></div>
       ${S.flowId ? codeField(`Code sent to <b>${esc(S.email)}</b>`) : `<form class="fld" data-form="wmail"><label for="wmail">The email you paid with</label>
       <input class="solo" id="wmail" name="wmail" type="email" autocomplete="email" placeholder="you@example.com" ${S.busy ? "disabled" : ""}>
       <button type="submit" class="bk-btn" ${S.busy ? "disabled" : ""}>${S.busy ? `${ICON.spin} Sending` : "Send code"}</button></form>`}${err()}
       ${S.flowId ? `<div class="cfoot1"><button type="button" class="link" data-act="other-email">Another email</button></div>` : ""}${SECURED}</div>`;
-  else if (S.phase === "wnone") html = `<div class="step center"><div class="head"><h2>Nothing is waiting</h2><p>This wallet holds no USDC from a card payment right now.</p></div>
-      <div class="cfoot1"><button type="button" class="link" data-act="other-email">Another email</button></div></div>`;
   else if (S.phase === "tcode") html = `<div class="step center"><div class="head"><h2>Confirm it's you</h2><p>Coinbase emailed a new code. It's asked every time, before your key can be shown.</p></div>
       ${codeField(`Code sent to <b>${esc(S.email)}</b>`)}${err()}${SECURED}
       <div class="cfoot1"><button type="button" class="link" data-act="take-back">Back</button></div></div>`;
   else if (S.phase === "take") html = takeHTML();
-  else if (S.phase === "kept") html = `<div class="step center"><span class="ok">${ICON.check}</span><div class="head"><h2>It's in your wallet app now</h2><p>Your wallet app shows the same $${esc(money(heldInfo().amount))} USDC. Use it to support ${esc(heldInfo().app)} whenever you like.</p></div>
+  else if (S.phase === "kept") html = `<div class="step center"><span class="ok">${ICON.check}</span><div class="head"><h2>It's in your wallet app now</h2><p>${Number(heldInfo().amount) > 0 ? `Your wallet app shows the same $${esc(money(heldInfo().amount))} USDC.${heldInfo().app ? ` Use it to support ${esc(heldInfo().app)} whenever you like.` : ""}` : "Same wallet, same address, now in your own wallet app."}</p></div>
       <button type="button" class="bk-btn" data-act="finish">Done</button>
       <p class="sigout">For safety, this device is signed out of the card wallet.</p></div>`;
   else if (S.phase === "done") html = `<div class="step center"><span class="ok">${ICON.check}</span><div class="head"><h2>Sent to ${esc(S.target?.app || S.app)}</h2><p>Thank you for your support. Supporter access is on for 30 days: in ${esc(S.target?.app || S.app)}, unlock it with your email.</p></div>
       <button type="button" class="bk-btn" data-act="finish">Done</button></div>`;
-  if (WALLET && html) html = `<div class="brand">${ICON.mark}</div><div class="card">${html}</div>`;
+  if (WALLET && html) html = WALLET_WRAP(html);
   if (html === view.dataset.html) { clearField(); syncTake(); syncCb(); return; }
   const typed = Object.fromEntries([...view.querySelectorAll("input")].map((i) => [i.name, i.value]));
   if (S.phase !== "take") dropExport();
@@ -692,6 +752,15 @@ function draw(w, e = "") {
   if (root.activeElement === keeper && keeper.dataset.for) root.getElementById(keeper.dataset.for)?.classList.add("kept");
 }
 
+// your-backd.example.com/wallet: Copy puts the wallet's public address on the clipboard (write only, never a read), then the icon
+// shows a check for a moment.
+let copyTimer = null;
+async function copyAddr() {
+  try { await navigator.clipboard.writeText(S.addr); } catch { return; }
+  clearTimeout(copyTimer); set({ addrCopied: true });
+  copyTimer = setTimeout(() => set({ addrCopied: false }), 1600);
+}
+
 // ---------- start ----------
 async function start() {
   try {
@@ -720,7 +789,7 @@ async function start() {
 async function startWallet() {
   try {
     const info = await api("/v1/card/wallet-info", {});
-    Object.assign(S, { terms: info.terms, projectId: info.projectId });
+    Object.assign(S, { terms: info.terms, projectId: info.projectId, sandbox: !!info.sandbox });
     await initialize({ projectId: info.projectId, solana: { createOnLogin: true }, disableAnalytics: true });
     if (await isSignedIn()) await signOut();
     set({ phase: "wsign" });
@@ -732,12 +801,12 @@ async function checkWaiting() {
   try {
     const w = await api("/v1/card/waiting", { accessToken: await getAccessToken() });
     S.wait = w;
-    const show = WALLET ? !!w.record || w.held > 0 : !!w.record || w.held >= Number(S.amount);
-    if (show) { set({ phase: "waiting", err: "" }); return true; }
-    if (WALLET) set({ phase: "wnone", err: "" });
+    // your-backd.example.com/wallet: always the wallet, empty or not (its address comes from Coinbase's sign-in, as for Take My Wallet)
+    if (WALLET) { S.addr = walletOf(await getCurrentUser()); set({ phase: "waiting", err: "" }); return true; }
+    if (w.record || w.held >= Number(S.amount)) { set({ phase: "waiting", err: "" }); return true; }
   } catch (x) {
     if (x.code === "signed_out") { await signInAgain(x); return false; }
-    if (WALLET) set({ phase: "wsign", flowId: null, err: plain(x) });
+    if (WALLET) set({ phase: "wsign", flowId: null, err: x.code === "no_wallet" ? "Your Coinbase wallet isn't ready yet. Try again in a minute." : plain(x) });
   }
   return false;
 }
@@ -832,9 +901,10 @@ view.addEventListener("click", (e) => {
   if (act === "send") send();
   if (act === "send-waiting") sendWaiting();
   if (act === "take") startTake();
+  if (act === "copy-addr" && WALLET && S.addr) copyAddr();
   if (act === "take-back") { dropExport(); set({ phase: S.ev ? "waiting" : WALLET ? "wsign" : "verify", copied: false, err: "" }); }
   if (act === "kept") kept();
-  if (act === "other-email") { signOut().catch(() => {}); set({ phase: "wsign", flowId: null, ev: false, wait: null, err: "" }); }
+  if (act === "other-email") { dropExport(); signOut().catch(() => {}); set({ phase: "wsign", flowId: null, ev: false, wait: null, addr: null, err: "" }); }
   if (act === "finish") { if (WALLET) { S.target = null; set({ phase: "wsign", flowId: null, ev: false, wait: null, err: "" }); } else tell({ status: "back" }); }
   if (act === "reopen") { tab = window.open(payTab(), TAB_NAME); }
 });
@@ -1022,7 +1092,7 @@ function poll(wait = 5000) {
   pollTimer = setTimeout(async () => {
     try {
       const st = await api("/v1/card/order-status", { orderId: S.orderId });
-      if (st.status === "ready") { tab?.close(); ls.set(ORDER_KEY, null); return autoSend(); }
+      if (st.status === "ready") { tab?.close(); ls.set(ORDER_KEY, null); return landed(); }
       if (st.status === "arriving" && !S.paid) set({ paid: true, ...(S.phase === "cbpay" ? { phase: "apple" } : {}) });
       if (st.status === "failed") { ls.set(ORDER_KEY, null); return set({ phase: "verify", err: st.message, autoFailed: true }); }
     } catch (x) {
@@ -1049,9 +1119,9 @@ window.addEventListener("message", (e) => {
 
 // ---------- Send: the supporter's own wallet signs the usual Backd payment; Coinbase's x402 service pays the fee ----------
 const CANT_SEND = "The fee-free service isn't answering right now. Wait a minute and tap Send again. Your USDC stays in your wallet.";
-// After Apple Pay, the moment the USDC lands: sent on by itself (the Pay by Card tap said so). If that can't
-// work right now, the usual Send button takes over, with the reason.
-function autoSend() { S.auto = true; S.target = null; set({ phase: "sending", err: "" }); return send("ready"); }
+// After Apple Pay, the moment the USDC lands: the funding flow is finished. The screen says it is in their wallet and
+// waits for the supporter's own "Send to <app>" tap (a separate payment); nothing is sent without it.
+function landed() { S.target = null; set({ phase: "ready", paid: false, err: "" }); }
 // fallback: the phase to show again (with the reason) if sending doesn't work
 async function send(fallback = S.phase) {
   if (S.busy) return;
@@ -1063,14 +1133,13 @@ async function send(fallback = S.phase) {
     if (!built.covered) throw said(CANT_SEND);
     const { signedTransaction } = await signSolanaTransaction({ solanaAccount: account, transaction: built.transaction });
     await api("/v1/pay-covered", { transaction: signedTransaction });
-    S.auto = false; ls.set(ORDER_KEY, null);
+    ls.set(ORDER_KEY, null);
     // Sent with this popup's own payment link: the popup confirms it and unlocks, as always.
     if (!S.target) set({ busy: false, phase: "sent" }); // the popup hears "sent" once that stage is on screen (pump)
     else set({ busy: false, phase: "done" });
   } catch (x) {
     // This wallet holds no SOL, so the server's advice for ordinary wallets ("swap some USDC to SOL",
     // "your wallet pays the fee itself next time") can't be followed here: say what is true instead.
-    S.auto = false;
     set({ busy: false, phase: fallback, err: x.code === "not_enough_sol" || x.code === "cover_unavailable" ? CANT_SEND
       : x.code ? x.message : "It couldn't be sent just now. Your USDC is safe in your own wallet. Tap Send to try again." });
   }

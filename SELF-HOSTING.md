@@ -99,7 +99,7 @@ npm start                                    # listens on PORT, default 8787
 
 ## Pay by Card (optional, test money only)
 
-Supporters without a crypto wallet can pay with Apple Pay through Coinbase: Coinbase gives them their own wallet, sells them the USDC, and that wallet pays the developer like any other Backd payment. It is **off by default** and runs on **test money only** (Coinbase's sandbox: no card is charged). It works for US supporters only (Coinbase's rule). How it works, step by step: the top of `src/card.mjs`.
+Supporters without a crypto wallet can pay with Apple Pay through Coinbase: Coinbase gives them their own wallet, and sells them the USDC, which lands in that wallet. That is where the card payment ends: nothing is sent on by itself. Paying the developer is a separate step, the supporter's own tap on "Send to <app>", signed by their wallet like any other Backd payment. It is **off by default** and runs on **test money only** (Coinbase's sandbox: no card is charged). It works for US supporters only (Coinbase's rule). How it works, step by step: the top of `src/card.mjs`.
 
 1. **Build the card pages.** `npm ci` (or `npm install`) does it for you: it fetches Coinbase's browser SDK from npm and builds `src/card/frame.js` and `src/card/pay.js`. They aren't in this repository because Coinbase's npm package states no licence. Installed with `--omit=dev` or `--ignore-scripts`? Run `npm install && npm run build:card`.
 2. **A Coinbase Developer Platform project** (free, at portal.cdp.coinbase.com): note its project id, make a secret API key, and add your Backd address to the project's allowed domains for embedded wallets and for Onramp.

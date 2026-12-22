@@ -542,7 +542,7 @@ else {
       requestAnimationFrame(s);
       const at = (ms, o) => setTimeout(() => setWave(el, o), ms);
       at(0, { level: .04, cap: .16, creep: 25, text: 'Waiting for your payment' });            // Apple Pay sheet open
-      at(3000, { level: .08, cap: .5, creep: 14, text: 'Test wallet is sending your USDC' }); // paid
+      at(3000, { level: .08, cap: .5, creep: 14, text: 'Test wallet is adding your USDC' }); // paid
       at(6000, { level: .56, cap: .84, creep: 5, text: 'Sending' });                            // sending
       at(8000, { level: .87, cap: .95, creep: 4, text: 'Confirming payment' });                 // sent
       at(9500, { level: 1, done: true, text: 'Paid', onFull: () => { full = performance.now(); window.__full = full - t0; } }); // confirmed
@@ -747,7 +747,7 @@ else {
     const n2 = ordersMade(), screen = (await f2.locator('#bk >> .step').innerText().catch(() => '')).replace(/\s+/g, ' ');
     if (paidFirst) {
       check('paid, then Back and Pay by Card again: no second order and no second Apple Pay tab; the screen waits for the payment made',
-        n1 === n0 + 1 && n2 === n1 && opened === 0 && /Coinbase is sending your USDC/.test(screen) && !/Open the payment again/.test(screen), `orders ${n0}>${n1}>${n2}, tabs ${opened}, "${screen.slice(0, 70)}"`);
+        n1 === n0 + 1 && n2 === n1 && opened === 0 && /Coinbase is adding your USDC/.test(screen) && !/Open the payment again/.test(screen), `orders ${n0}>${n1}>${n2}, tabs ${opened}, "${screen.slice(0, 70)}"`);
       { // the same supporter on a second device (another browser, another payment link) while Coinbase still says only "processing"
         await sql("delete from limit_hits where key like 'paylink:%'"); _resetCounts();
         const dev2 = await post('/v1/card/order', { ...orderBody, ...(await newLink('5')) });
@@ -756,7 +756,9 @@ else {
       }
       await fund(SUP, 5_000_000n);
       await f2.locator('#bk >> [data-act="send"]').waitFor({ timeout: 12000 }).catch(() => {});
-      check('...and when that payment\'s USDC lands it is sent by itself; here sending fails (stand-in wallet can\'t sign), so the Send button takes over with a safe reason', await f2.locator('#bk >> [data-act="send"]').count() === 1
+      await f2.locator('#bk >> [data-act="send"]').click().catch(() => {});
+      await f2.locator('#bk >> .err:not(:empty)').waitFor({ timeout: 10000 }).catch(() => {});
+      check('...and when that payment\'s USDC lands, Send to Acme waits for a tap; tapped here, sending fails (stand-in wallet can\'t sign), so the Send button stays with a safe reason', await f2.locator('#bk >> [data-act="send"]').count() === 1
         && /safe in your own wallet|USDC stays in your wallet/.test(await f2.locator('#bk >> .err').innerText().catch(() => '')), (await f2.locator('#bk >> .step').innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 120));
       await fund(SUP, 0n);
     } else {
@@ -886,7 +888,7 @@ else {
     await fq.frameLocator('#bk >> iframe.cbframe').locator('body').click().catch(() => {});
     await fq.locator('#bk >> .wl').waitFor({ timeout: 5000 }).catch(() => {});
     await q.waitForTimeout(1300);
-    check('...tapping it (stand-in says paid): the wave loader, "Coinbase is sending your USDC"', /Coinbase is sending your USDC/.test(await fq.locator('#bk >> .wl .sr').textContent().catch(() => '')) && tabs === 0);
+    check('...tapping it (stand-in says paid): the wave loader, "Coinbase is adding your USDC"', /Coinbase is adding your USDC/.test(await fq.locator('#bk >> .wl .sr').textContent().catch(() => '')) && tabs === 0);
 
     // the same phone again within 24 hours (codes remembered): straight to Coinbase's Apple Pay button, no codes, no tap
     _resetCounts(); await sql("delete from limit_hits where key like 'paylink:%'");
@@ -1046,8 +1048,8 @@ else {
     await t.waitForTimeout(300);
     const after = { wave: await ft.locator('#bk >> .wl').count(), marks: await ft.locator('#bk >> .trust svg.apm').count(), text: (await ft.locator('#bk >> .step').first().innerText().catch(() => '')).replace(/\s+/g, ' '),
       drawn: await ft.locator('#bk >> .wl').evaluate(el => Number(el.style.getPropertyValue('--wl-level')) || 0).catch(() => -1) };
-    check('...Confirm asks Backd for the test-money stand-in (rehearsal), holds "Confirming" at least 1.2 s, then the sheet slides away over the wave ("Test wallet is sending your USDC", no Apple Pay mark: Apple Pay wasn\'t used), whose glass is still near empty (it waited under the sheet)',
-      bodies.at(-1)?.rehearsal === true && /Confirming/.test(busyBtn) && heldMs >= 1200 && after.wave === 1 && /Test wallet is sending your USDC/.test(after.text) && after.marks === 0 && after.drawn >= 0 && after.drawn < .06, JSON.stringify({ rh: bodies.map(b => !!b.rehearsal), answers, busyBtn, heldMs, after }));
+    check('...Confirm asks Backd for the test-money stand-in (rehearsal), holds "Confirming" at least 1.2 s, then the sheet slides away over the wave ("Test wallet is adding your USDC", no Apple Pay mark: Apple Pay wasn\'t used), whose glass is still near empty (it waited under the sheet)',
+      bodies.at(-1)?.rehearsal === true && /Confirming/.test(busyBtn) && heldMs >= 1200 && after.wave === 1 && /Test wallet is adding your USDC/.test(after.text) && after.marks === 0 && after.drawn >= 0 && after.drawn < .06, JSON.stringify({ rh: bodies.map(b => !!b.rehearsal), answers, busyBtn, heldMs, after }));
     // A tester 2026-12-10, iPhone: on this screen the card was cut off at the top (X half hidden, amount on the edge) with
     // empty space at the bottom. Cause: the hidden loading look kept its full height in the card, so the shorter wave
     // screen left room to scroll. Now the card is exactly its screen's height, and the sheet never moves the page.
@@ -1147,8 +1149,8 @@ else {
     await fund(SUP, 0n);
     if (dn === 'phone-light') {
       check('loader, Apple Pay step: "Waiting for your payment", stage level 4% (a sliver: a tester 2026-12-10 "truly starts very low"), Apple Pay mark beside Secured by Coinbase', a.loaders === 1 && a.text === 'Waiting for your payment' && a.level === 0.04 && a.marks === 1, JSON.stringify(a));
-      check('loader, after Face ID: "Coinbase is sending your USDC", stage level 8%, the Apple Pay mark (no "Apple Pay" words anywhere)', b.text === 'Coinbase is sending your USDC' && b.level === 0.08 && b.marks === 1 && !/Apple/.test(b.paidWords + b.screen), JSON.stringify(b));
-      check('loader, USDC landed: same glass, stage level 56%, "Your USDC is in your wallet", Send to Acme', c.same === 1 && c.text === 'Your USDC is in your wallet' && c.level === 0.56 && c.sendOn === 1, JSON.stringify(c));
+      check('loader, after Face ID: "Coinbase is adding your USDC", stage level 8%, the Apple Pay mark (no "Apple Pay" words anywhere)', b.text === 'Coinbase is adding your USDC' && b.level === 0.08 && b.marks === 1 && !/Apple/.test(b.paidWords + b.screen), JSON.stringify(b));
+      check('loader, USDC landed (funding done, two separate flows): same glass, stage level 50%, "Added to your wallet", Send to Acme waits for a tap', c.same === 1 && c.text === 'Added to your wallet' && c.level === 0.5 && c.sendOn === 1, JSON.stringify(c));
     }
     await q.context().close();
     _resetCounts(); if (shots) await sql("delete from limit_hits where key like 'paylink:%'"); // pictures make 3 more payment links: stay under the per-IP limit

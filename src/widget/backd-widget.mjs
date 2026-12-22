@@ -13,6 +13,7 @@
 //   glow-color  One colour or a comma list (up to 5). Default: rainbow.
 //   card-glow   static (default) | rotate | pulse | breathe | colorShift | flowHorizontal | none
 //   position    bottom-right (default) | bottom-left
+//   email       optional. Fills in the email box (the visitor can still change it).
 //   CSS vars    --backd-accent / --backd-accent-text set the plain buttons inside the popup
 //               (default: neutral black on light, white on dark). Rainbow stays on the
 //               launcher Support button and <backd-unlock> only; the popup keeps its glow.
@@ -254,6 +255,7 @@ class BackdSupport extends HTMLElement {
     this.applyTheme(); this.applyGlow();
     this.s.amount = this.presets[1] ?? this.presets[0];
     try { this.s.email = JSON.parse(localStorage.getItem(storeKey(this.appId)) || "{}").email || ""; } catch {}
+    if (EMAIL_RE.test(this.getAttribute("email") ?? "")) this.s.email = this.getAttribute("email"); // a page that knows the email (Backd's supporter page)
     this.render();
     this.loadAppInfo();
     this.takeHandoff();
@@ -754,7 +756,7 @@ class BackdSupport extends HTMLElement {
             <div class="leave" role="alertdialog" aria-modal="true" aria-labelledby="bk-leave" hidden><div class="step center">
               <div class="price"><b></b><span>USDC</span></div>
               <div class="head"><h2 id="bk-leave">Leave now?</h2><p></p></div>
-              <button type="button" class="bk-btn" data-act="stay">Stay Until It's Sent</button>
+              <button type="button" class="bk-btn" data-act="stay">Stay Until It Arrives</button>
               <button type="button" class="link" data-act="leave">Leave anyway</button></div></div>
           </div>
         </div>
@@ -813,8 +815,8 @@ class BackdSupport extends HTMLElement {
       if (asking) {
         f.leave.querySelector(".price b").textContent = `$${money(s.pay?.amount ?? "")}`;
         f.leave.querySelector(".head p").textContent = s.cardRemind
-          ? "Your USDC is still on its way. If you leave, it waits in your own wallet and we email you a link to finish."
-          : "Your USDC is still on its way. If you leave, it waits in your own wallet: open Pay by Card here again to finish.";
+          ? "Your USDC is still on its way to your own wallet. If you leave, it lands there anyway and we email you a link to it."
+          : "Your USDC is still on its way to your own wallet. If you leave, it lands there anyway: open Pay by Card here again to see it.";
         // room for the question even over a short card screen (the screen underneath keeps running, unchanged)
         f.views.style.minHeight = `${f.leave.firstElementChild.scrollHeight + 24}px`;
       }

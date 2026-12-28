@@ -1,7 +1,7 @@
 // Backd step 1: payment matching on Solana (devnet by default; BACKD_NETWORK in src/solana.mjs).
 // Backd never holds funds or keys of the developer: it only creates a payment
 // request (a Solana Pay link) and watches the public chain.
-import { chain, rpc, USDC_MINT, NETWORK, usdcAccountOf, newReference, solanaPayUrl } from './solana.mjs';
+import { chain, rpc, USDC_MINT, NETWORK, historyBetween, usdcAccountOf, newReference, solanaPayUrl } from './solana.mjs';
 
 export { chain, rpc, USDC_MINT, NETWORK };
 export const ACTIVE_DAYS = 30;
@@ -65,17 +65,17 @@ export async function verify(signature, req) {
 // ---------- 3. the watcher: check open payment requests on chain ----------
 // Runs on a timer on an always-on server, and on demand on a host without one (Vercel): when the
 // widget asks "paid yet?", when a supporter is checked, and once a day as a sweep.
-// The chain lookups are slow, so it works on a snapshot and writes its results back into a
-// fresh copy at the end. Anything the API saved meanwhile (new links, codes) is kept.
-export const watchOnce = (log = console.log) => checkRequests({}, log);
+export const watchOnce = (log = console.log, waitMs = undefined) => checkRequests({ waitMs }, log);
 // which: {} for every open link, or { reference } / { email, scope } / { references: [...] }.
-// late: true also looks again at links that ran out in the last LATE_DAYS (newest first, LATE_MAX at most): a wallet
-// can send the payment after the link's 30 minutes, and that person paid. Not on every check (each link is a question
-// to Solana): once a day in the sweep, and when someone types an email code.
+// late: true also looks again at links from the last LATE_DAYS that ran out (a wallet can send the payment after the
+// link's 30 minutes) or were already paid (someone may pay the same code twice). Newest first, LATE_MAX at most: each link
+// is a question to Solana, so only when someone types an email code. The daily sweep has lookBack, below, for that.
+// waitMs: how long to spend on Solana in all (what's left is looked at next time). Solana not answering, or one payment it
+// can't show, never stops the others and never throws: that link stays open.
 // The chain lookups are slow, so they run outside any transaction; each result is then saved in a
 // short transaction of its own (a payment already saved by someone else is simply skipped).
 export async function checkRequests(which = {}, log = () => {}) {
-  const where = [which.late ? "status in ('pending', 'expired')" : "status = 'pending'"], args = [];
+  const where = [which.late ? 'true' : "status = 'pending'"], args = [], until = which.waitMs ? Date.now() + which.waitMs : Infinity;
   if (which.late) { args.push(now() - LATE_DAYS * 864e5); where.push(`created_at > $${args.length}`); }
   if (which.reference) { args.push(which.reference); where.push(`reference = $${args.length}`); }
   if (which.references) { args.push(which.references); where.push(`reference = any($${args.length})`); }
@@ -83,11 +83,10 @@ export async function checkRequests(which = {}, log = () => {}) {
   if (which.scope) { args.push(which.scope); where.push(`coalesce(app, recipient) = $${args.length}`); }
   const open = (await sql(`select * from pay_links where ${where.join(' and ')} order by created_at${which.late ? ` desc limit ${LATE_MAX}` : ''}`, args)).map(linkOf);
   for (const req of open) {
+    if (Date.now() >= until) { log('  out of time: the rest next time'); return; }
     let sigs;
-    try {
-      // every tx that included this reference key
-      sigs = await chain.signaturesFor(req.reference);
-    } catch (e) { log(`  rpc error for ${req.email}: ${e.message}`); continue; }
+    try { sigs = await before(until, chain.signaturesFor(req.reference)); } // every tx that included this reference key
+    catch (e) { log(`  rpc error for ${req.email}: ${e.message}`); continue; }
     if (!sigs.length) {
       if (req.status === 'pending' && now() > req.expiresAt) {
         await sql("update pay_links set status = 'expired' where reference = $1 and status = 'pending'", [req.reference]);
@@ -95,31 +94,62 @@ export async function checkRequests(which = {}, log = () => {}) {
       }
       continue;
     }
-    const list = sigs.reverse().map(s => s.signature);  // oldest first
-    const seen = new Set((await sql('select signature from payments where signature = any($1) union select signature from rejected where signature = any($1)', [list])).map(r => r.signature));
-    for (const sig of list) {
-      if (seen.has(sig)) continue; // idempotent
-      const v = await verify(sig, req);
-      // Below the app's minimum (only possible by changing the amount by hand): no access.
-      if (v.ok && req.minUsdc && v.amountUsdc + 1e-9 < req.minUsdc) Object.assign(v, { ok: false, why: `below the minimum of ${req.minUsdc} USDC` });
-      if (!v.ok) {
-        if (v.why === 'transaction not found yet') continue;
-        await sql('insert into rejected (signature, reference, email, why, at) values ($1, $2, $3, $4, $5) on conflict (signature) do nothing',
-          [sig, req.reference, req.email, v.why, now()]);
-        log(`  REJECTED ${req.email}: ${v.why} (${sig.slice(0, 12)}…)`);
-        continue;
-      }
-      const until = v.blockTime * 1000 + ACTIVE_DAYS * 864e5;
-      await tx(async q => {
-        const added = await addPayment(q, { signature: sig, reference: req.reference, email: req.email, app: req.app,
-          amountUsdc: v.amountUsdc, payer: v.payer, paidAt: v.blockTime * 1000 }, now());
-        if (!added) return; // another server copy saved it a moment ago
-        await q("update pay_links set status = 'paid', signature = $2 where reference = $1", [req.reference, sig]);
-        await giveAccess(q, { scope: scopeOf(req), email: req.email, app: req.app, developer: req.recipient, until, lastPayment: sig });
-      });
-      log(`  MATCHED ${req.email}: ${v.amountUsdc} USDC, active until ${new Date(until).toISOString().slice(0, 10)}`);
-      break;
+    await settle(req, sigs.map(s => s.signature).reverse(), log, until); // oldest first
+  }
+}
+const before = (until, p) => {
+  if (until === Infinity) return p;
+  let t; const late = new Promise((_, no) => { t = setTimeout(() => no(new Error('Solana took too long')), Math.max(0, until - Date.now())); });
+  return Promise.race([p, late]).finally(() => clearTimeout(t));
+};
+// Record every payment among these transactions that pays this link. Usually one; the same code can be paid twice, and
+// then both are real payments the developer received. The link keeps pointing at the first.
+async function settle(req, list, log = () => {}, until = Infinity) {
+  const seen = new Set((await sql('select signature from payments where signature = any($1) union select signature from rejected where signature = any($1)', [list])).map(r => r.signature));
+  for (const sig of list) {
+    if (seen.has(sig)) continue; // idempotent
+    let v;
+    try { v = await before(until, verify(sig, req)); } catch (e) { log(`  rpc error for ${req.email}: ${e.message}`); continue; }
+    // Below the app's minimum (only possible by changing the amount by hand): no access.
+    if (v.ok && req.minUsdc && v.amountUsdc + 1e-9 < req.minUsdc) Object.assign(v, { ok: false, why: `below the minimum of ${req.minUsdc} USDC` });
+    if (!v.ok) {
+      if (v.why === 'transaction not found yet') continue;
+      await sql('insert into rejected (signature, reference, email, why, at) values ($1, $2, $3, $4, $5) on conflict (signature) do nothing',
+        [sig, req.reference, req.email, v.why, now()]);
+      log(`  REJECTED ${req.email}: ${v.why} (${sig.slice(0, 12)}…)`);
+      continue;
     }
+    const paidAt = v.blockTime == null ? now() : v.blockTime * 1000; // Solana can leave the time out: then it is now
+    const activeUntil = paidAt + ACTIVE_DAYS * 864e5;
+    await tx(async q => {
+      const added = await addPayment(q, { signature: sig, reference: req.reference, email: req.email, app: req.app,
+        amountUsdc: v.amountUsdc, payer: v.payer, paidAt }, now());
+      if (!added) return; // another server copy saved it a moment ago
+      await q("update pay_links set status = 'paid', signature = coalesce(signature, $2) where reference = $1", [req.reference, sig]);
+      await giveAccess(q, { scope: scopeOf(req), email: req.email, app: req.app, developer: req.recipient, until: activeUntil, lastPayment: sig });
+    });
+    log(`  MATCHED ${req.email}: ${v.amountUsdc} USDC, active until ${new Date(activeUntil).toISOString().slice(0, 10)}`);
+  }
+}
+
+// The daily second look, so no payment to a developer goes unrecorded: payments that landed after their link ran out, and
+// a link paid a second time. Instead of asking Solana about every link of the last LATE_DAYS, it reads each developer's
+// own USDC history once and looks only at transactions Backd doesn't know, for one of its payment codes.
+export const LOOK_BACK_TXS = 200; // unknown transactions opened per developer and run (most are payments unrelated to Backd)
+export async function lookBack({ waitMs } = {}, log = () => {}) {
+  const until = waitMs ? Date.now() + waitMs : Infinity, from = now() - LATE_DAYS * 864e5;
+  for (const { recipient, first } of await sql('select recipient, min(created_at) as first from pay_links where created_at > $1 group by recipient order by max(created_at) desc', [from])) {
+    if (Date.now() >= until) { log('  look back: out of time, the rest next time'); return; }
+    try {
+      const { signatures: recent } = await before(until, usdcAccountOf(recipient).then(a => historyBetween(a, first / 1000 - 60)));
+      const known = new Set((await sql('select signature from payments where signature = any($1) union select signature from rejected where signature = any($1)', [recent])).map(r => r.signature));
+      for (const sig of recent.filter(s => !known.has(s)).slice(0, LOOK_BACK_TXS).reverse()) {
+        const t = await before(until, chain.getTransaction(sig)).catch(() => null);
+        if (!t) continue;
+        const [r] = await sql('select * from pay_links where reference = any($1) and recipient = $2 and created_at > $3', [t.accountKeys, recipient, from]);
+        if (r) await settle(linkOf(r), [sig], log, until);
+      }
+    } catch (e) { log(`  look back: ${e.message}`); }
   }
 }
 
@@ -161,9 +191,10 @@ export async function prune() {
 // Settles this email's open payment links first, so a payment is never missed just because
 // nothing was watching (e.g. the supporter closed the page while the wallet was sending).
 // scope = the app id (or, for the bare step-1 prototype, the developer's wallet).
+export const ACCESS_WAIT_MS = 6000;
 export async function supporterStatus(email, scope) {
   const e = String(email).trim().toLowerCase(), sc = String(scope);
-  await checkRequests({ email: e, scope: sc });
+  await checkRequests({ email: e, scope: sc, waitMs: ACCESS_WAIT_MS }); // Solana slow: answer from the records, look again next time
   const s = supporterOf((await sql('select * from supporters where scope = $1 and email = $2', [sc, e]))[0]);
   return { active: !!s && s.activeUntil > now(), activeUntil: s?.activeUntil ?? null };
 }

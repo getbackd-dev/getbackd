@@ -79,7 +79,8 @@ export async function exportAll() {
 export async function restoreAll(backup) {
   if (backup?.format !== 'backd-backup-1') throw new Error('not a Backd backup');
   return tx(async q => {
-    if ((await q('select 1 from apps limit 1')).length || (await q('select 1 from payments limit 1')).length) throw new Error('the database is not empty');
+    if ((await q('select 1 from apps where not demo limit 1')).length || (await q('select 1 from payments limit 1')).length) throw new Error('the database is not empty');
+    await q('delete from apps where demo'); // Backd makes its demo app at the first visit: the copy's own comes back instead
     const n = {};
     for (const t of BACKUP_TABLES) for (const row of backup.tables[t] ?? []) {
       const cols = Object.keys(row);
@@ -100,8 +101,11 @@ export async function dailyBackup() {
   const body = JSON.stringify(await exportAll());
   if (body.length > 9e6) { console.log('backup skipped: too big for one Redis value'); return null; } // Upstash takes up to 10 MB a request
   await redis('SET', key, body, 'EX', String(BACKUP_KEEP_DAYS * 864e2));
+  await sql("insert into meta (k, v) values ('last_backup', $1) on conflict (k) do update set v = excluded.v", [String(now())]);
   return { key, bytes: body.length };
 }
+// When the last daily copy was made (for /health), or null.
+export async function lastBackup() { const [r] = await sql("select v from meta where k = 'last_backup'"); return r ? new Date(Number(r.v)).toISOString() : null; }
 export async function listBackups() {
   if (!usingRedis()) return [];
   return (await redis('KEYS', `${PREFIX()}:backup:*`)).sort();

@@ -48,10 +48,10 @@ import { NETWORK, RPC_PROVIDER, COMMITMENT } from './solana.mjs';
 import { refuseSanctioned, refreshSanctionsList, sanctionsListInfo } from './sanctions.mjs';
 import QRCode from 'qrcode';
 import crypto from 'crypto';
-import { createRequest, watchOnce, checkRequests, prune, migrateSupporters } from './matching.mjs';
+import { createRequest, watchOnce, checkRequests, lookBack, prune, migrateSupporters } from './matching.mjs';
 import { now, sql, tx, storageReady, usingPostgres, databaseName, hit, overLimit, peekLimit, securityEvent, _closeDb, kvGet, kvSet, appInfoKey, APP_INFO_CACHE_SEC } from './store.mjs';
 import { linkOf, countActiveSupporters } from './records.mjs';
-import { importOldRedisData, dailyBackup } from './backup.mjs';
+import { importOldRedisData, dailyBackup, lastBackup } from './backup.mjs';
 import { register, appCheck, supporterLookup, appSettings, rotateKey } from './developers.mjs';
 import { startUnlock, finishUnlock, checkAccess, developerByAppId, makeToken, loadSecret, AccessError, minOf } from './access.mjs';
 import { buildPayTx } from './paytx.mjs';
@@ -176,7 +176,7 @@ const routes = {
   'POST /v1/pay-status': async b => {
     let { dev, req } = await ownRequest(b);
     if (req.status === 'pending') { // look on chain now (there may be no background watcher)
-      await checkRequests({ reference: req.reference });
+      await checkRequests({ reference: req.reference, waitMs: 10_000 });
       await finishCoveredFor(req.reference); // a fee-free payment sent but not yet seen on chain
       ({ req } = await ownRequest(b));
     }
@@ -272,7 +272,7 @@ export const withOwnAddress = text => {
 // more than 15 minutes ago that Backd still hasn't seen land. null = the database didn't answer.
 export async function paymentProblems() {
   const [r] = await sql(`select (select count(*)::int from rejected where at > $1) as rejected,
-    (select count(*)::int from x402_pending where at < $2) + (select count(*)::int from x402_lost where at < $2) as unfinished`, [now() - 864e5, now() - 15 * 60e3]);
+    (select count(*)::int from x402_pending where at < $2) + (select count(*)::int from x402_lost where at < $2 and not failed) as unfinished`, [now() - 864e5, now() - 15 * 60e3]);
   return { rejected24h: r.rejected, unfinished: r.unfinished };
 }
 export async function health() {
@@ -287,6 +287,7 @@ export async function health() {
   return { ok: true, network: NETWORK.label, networkName: NETWORK.name, testMoney: NETWORK.testMoney,
     money: NETWORK.testMoney ? 'TEST money (no value)' : 'REAL money', usdcMint: NETWORK.usdcMint, commitment: COMMITMENT,
     rpc: RPC_PROVIDER, records: usingPostgres() ? 'postgres' : 'none', database: databaseName(), databaseAnswers: problems !== null, paymentProblems: problems,
+    lastBackup: problems ? await lastBackup().catch(() => null) : null, // older than 2 days: backups have stopped
     agentPayments: agent.name, cardCheckout: cardStatus().on ? `on (Coinbase sandbox${cardStatus().testFunder ? ', test USDC sender set' : ', test USDC sender NOT set'})` : 'off',
     ...(cardStatus().on ? { cardPaidSignal: `card screen + Coinbase order status; Coinbase webhook ${await webhookState()}` } : {}),
     ...(cardStatus().on && cardStatus().testFunder ? await (async () => { const w = await testWalletState();
@@ -321,17 +322,30 @@ function serveStatic(urlPath, res, send) {
 // Once a day on Vercel (vercel.json "crons"), or by anyone: settle open payment links and tidy up.
 // At most once every 10 minutes across all server copies (the time is kept in the data), so
 // calling it over and over can't run up database, RPC or hosting usage.
-export const SWEEP_EVERY_MS = 10 * 60e3;
+export const SWEEP_EVERY_MS = 10 * 60e3, SWEEP_MAX_MS = 26_000;
 async function sweep() {
   try { await tx(q => hit(q, 'sweep', 1, SWEEP_EVERY_MS, () => Object.assign(new Error('skip'), { skip: true }))); }
   catch (e) { if (e.skip) return { ok: true, skipped: true }; throw e; }
-  await refreshSanctionsList().catch(e => console.log('sanctions list refresh failed:', e.message));
-  await watchOnce(() => {}); await sweepPending(); await prune(); await pruneReminders();
-  await sendReminders(publicUrl()).catch(e => console.log('renewal reminders failed:', e.message)); // after watchOnce: a renewal that just landed isn't reminded about
-  await cardSweep().catch(e => console.log('card sweep failed:', e.message));
-  await dailyBackup().catch(e => console.log('backup failed:', e.message));
-  await checkRequests({ late: true }).catch(e => console.log('late payments check failed:', e.message)); // last: it can be slow
-  return { ok: true };
+  // One step failing or hanging never costs the others: each gets at most `ms`, and all of them SWEEP_MAX_MS (Vercel stops
+  // us at 30 seconds). What a step didn't get to, the next run does. Payments first, then the backup, so it holds them.
+  const end = Date.now() + SWEEP_MAX_MS, failed = [];
+  const step = async (name, ms, f) => {
+    const left = Math.min(ms, end - Date.now()); let t;
+    try {
+      if (left <= 0) throw new Error('no time left');
+      await Promise.race([f(left), new Promise((_, no) => { t = setTimeout(() => no(new Error('took too long')), left + 250); })]);
+    } catch (e) { failed.push(name); console.log(`daily sweep: ${name} failed:`, e.message); } finally { clearTimeout(t); }
+  };
+  const sanctions = step('sanctions list', 12_000, () => refreshSanctionsList());
+  await step('open payments', 6_000, ms => watchOnce(() => {}, ms));
+  await step('payments on their way', 5_000, () => sweepPending());
+  await step('late and second payments', 5_000, ms => lookBack({ waitMs: ms }));
+  await step('backup', 10_000, () => dailyBackup());
+  await step('old records', 5_000, () => prune()); await step('old reminders', 3_000, () => pruneReminders());
+  await step('renewal reminders', 8_000, () => sendReminders(publicUrl())); // after the payments: a renewal that just landed isn't reminded about
+  await step('cards', 8_000, () => cardSweep());
+  await sanctions;
+  return { ok: true, ...(failed.length ? { failed } : {}) };
 }
 
 let ready = null; // first-request setup: old data copied across (once), the secret, the demo app
@@ -436,7 +450,8 @@ export async function handle(req, res, log = console.log) {
       if (e.code === 'bad_api_key' || e.status === 429) await securityEvent(e.status === 429 ? 'rate_limited' : 'bad_api_key', seen?.ip ?? callerIp(req), seen?.name ?? req.url.split('?')[0]);
       return send(e.status, { error: e.code, message: e.message });
     }
-    log('server error:', e.message); send(500, { error: 'server_error' });
+    // The Support popup shows this. Someone may just have paid, so it never says "try again" on its own.
+    log('server error:', e.message); send(500, { error: 'server_error', message: 'Backd has a problem right now. If you already paid, don\'t pay again: your payment will be found. Otherwise try again in a minute.' });
   }
 }
 

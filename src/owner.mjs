@@ -107,7 +107,7 @@ export async function ownerNumbers({ tzMinutes = 0 } = {}) {
       (select count(*)::int from tool_calls where at > $1 and outcome <> 'ok') as tools_failed_wk,
       (select count(*)::int from tool_calls where at > $1 and tool = 'backd_register_app' and outcome = 'ok') as setups_wk,
       (select count(*)::int from rejected where at > $5) as rejected_24h,
-      (select count(*)::int from x402_pending where at < $6) + (select count(*)::int from x402_lost where at < $6) as unfinished`,
+      (select count(*)::int from x402_pending where at < $6) + (select count(*)::int from x402_lost where at < $6 and not failed) as unfinished`,
     [wk, wk2, t, d30, t - day, t - 15 * 60e3]);
   // USDC in and payments per day, last 14 days on the owner's clock (oldest first, today last)
   const todayStart = Math.floor((t + off) / day) * day - off;

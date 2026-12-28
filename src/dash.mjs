@@ -424,7 +424,7 @@ const routes = {
     const s = await sessionOf(ctx.req), dev = await ownApp(s, b.appId);
     // settle this app's open payment links first, so a fresh payment shows (a few at most)
     const open = (await sql("select reference from pay_links where app = $1 and status = 'pending' order by created_at desc limit 5", [dev.appId])).map(r => r.reference);
-    if (open.length) await checkRequests({ references: open }).catch(() => {});
+    if (open.length) await checkRequests({ references: open, waitMs: 8_000 }).catch(() => {});
     const t = now(), since = t - ACTIVE_DAYS * 864e5;
     const mine = (await sql('select * from supporters where app = $1', [dev.appId])).map(supporterOf);
     // this app's payments (older ones saved without an app id count through their supporter)

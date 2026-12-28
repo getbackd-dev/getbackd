@@ -56,20 +56,28 @@ async function connect() {
     const { default: pg } = await import('pg');
     pg.types.setTypeParser(20, v => Number(v));   // bigint (times in ms, micro-USDC): safe as numbers
     await ensureMainnetDb(pg);
-    const pool = new pg.Pool({ connectionString: pgUrl(), max: 4, idleTimeoutMillis: 5000, connectionTimeoutMillis: 15000 });
+    // Limits on waiting, so a database that hangs gives an error instead of holding a request until Vercel stops it (30 s).
+    const pool = new pg.Pool({ connectionString: pgUrl(), max: 4, idleTimeoutMillis: 5000, connectionTimeoutMillis: 8000, query_timeout: 10_000 });
     pool.on('error', () => {}); // an idle connection dropped by the server: the next query opens a new one
+    // ...and one dropped while it is in use: the query itself fails, and that is handled where it was asked. Without a
+    // listener here Node would stop the whole server, and every other request in it.
+    pool.on('connect', c => c.on('error', () => {}));
     return {
       query: async (text, params) => (await pool.query(text, params)).rows,
       exec: async text => { await pool.query(text); },
       tx: async fn => {
-        const c = await pool.connect();
+        const c = await pool.connect(); let bad = false;
         try {
           await c.query('BEGIN');
           const r = await fn(async (text, params) => (await c.query(text, params)).rows);
           await c.query('COMMIT');
           return r;
-        } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; }
-        finally { c.release(); }
+        } catch (e) {
+          // A connection that can't even roll back (cut off, or still busy with a query that hangs) is thrown away, which
+          // rolls back by itself; kept, the next request would get a stuck one.
+          let t; bad = await Promise.race([c.query('ROLLBACK').then(() => false, () => true), new Promise(r => { t = setTimeout(r, 1000, true); })]);
+          clearTimeout(t); throw e;
+        } finally { c.release(bad); }
       },
       end: () => pool.end(),
     };
@@ -175,8 +183,16 @@ const redisToken = () => process.env.KV_REST_API_TOKEN || process.env.UPSTASH_RE
 export const usingRedis = () => !!(redisUrl() && redisToken());
 // Real money keeps its own Redis keys too (sessions, limits, locks, backups): "<prefix>:mainnet".
 export const PREFIX = () => (process.env.BACKD_REDIS_PREFIX || 'backd') + (NETWORK.id === 'mainnet' ? ':mainnet' : '');
+// Never waited on for long: REDIS_WAIT_MS (more for a big value, the daily backup). After it didn't answer at all it is
+// left alone for a few seconds, so one request that asks several things doesn't wait for each.
+export const REDIS_WAIT_MS = 3000, REDIS_REST_MS = 10_000;
+let restUntil = 0;
 export async function redis(...cmd) {
-  const r = await fetch(redisUrl(), { method: 'POST', headers: { Authorization: `Bearer ${redisToken()}` }, body: JSON.stringify(cmd) });
+  if (Date.now() < restUntil) throw new Error('redis: not answering');
+  const body = JSON.stringify(cmd), slow = body.length > 1e5 || String(cmd[1]).includes(':backup:');
+  let r;
+  try { r = await fetch(redisUrl(), { method: 'POST', headers: { Authorization: `Bearer ${redisToken()}` }, body, signal: AbortSignal.timeout(slow ? 15_000 : REDIS_WAIT_MS) }); }
+  catch (e) { restUntil = Date.now() + REDIS_REST_MS; throw new Error(`redis: not answering (${e.name})`); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok || j.error) throw new Error(`redis: ${j.error || r.status}`);
   return j.result;
@@ -184,12 +200,27 @@ export async function redis(...cmd) {
 
 // A random secret made once and kept (Redis live; the local database otherwise).
 const memSecrets = new Map();
+// Live there is a second, sealed copy in the database: a server that starts while Redis is down, or after Redis lost the
+// value, reads that one. Without it every supporter's pass would stop working. Sealed with the Redis token (a setting only
+// the server has), so a leaked copy of the database doesn't give the secret away.
+const sealKey = () => crypto.hkdfSync('sha256', redisToken(), '', 'backd-kept-secret', 32);
+const seal = v => { const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', Buffer.from(sealKey()), iv); const b = Buffer.concat([c.update(v, 'utf8'), c.final()]); return Buffer.concat([iv, c.getAuthTag(), b]).toString('base64'); };
+const unseal = s => { try { const b = Buffer.from(s, 'base64'), d = crypto.createDecipheriv('aes-256-gcm', Buffer.from(sealKey()), b.subarray(0, 12)); d.setAuthTag(b.subarray(12, 28)); return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'); } catch { return null; } };
 export async function keptSecret(name) {
   if (memSecrets.has(name)) return memSecrets.get(name);
   const fresh = crypto.randomBytes(48).toString('hex');
   let v;
-  if (usingRedis()) { await redis('SET', `${PREFIX()}:${name}`, fresh, 'NX'); v = await redis('GET', `${PREFIX()}:${name}`); }
-  else {
+  if (usingRedis()) {
+    const row = `${name}:sealed`, saved = async () => unseal((await sql('select value from kept_secrets where name = $1', [row]))[0]?.value ?? '');
+    v = await saved();
+    if (!v) { // the first time, or the Redis token changed: from Redis (an error there stops here: never a second secret)
+      await redis('SET', `${PREFIX()}:${name}`, fresh, 'NX');
+      v = (await redis('GET', `${PREFIX()}:${name}`)) ?? fresh;
+      await sql('insert into kept_secrets (name, value) values ($1, $2) on conflict (name) do nothing', [row, seal(v)]);
+      const first = await saved(); // two servers starting at once: both use the one that was saved
+      if (first) v = first; else await sql('update kept_secrets set value = $2 where name = $1', [row, seal(v)]); // sealed with an old token
+    }
+  } else {
     await sql('insert into kept_secrets (name, value) values ($1, $2) on conflict (name) do nothing', [name, fresh]);
     v = (await sql('select value from kept_secrets where name = $1', [name]))[0].value;
   }
@@ -213,21 +244,21 @@ export async function keptValue(name) {
 // A cheap counter for limits that are hit often (every plug-in request): one Redis INCR, not a
 // rewrite of the whole data document. Counts per fixed window. True when over `max` in this window.
 const memCounts = new Map();
+// Redis down (or its free monthly allowance used up): this server counts for itself meanwhile. A limit must never be the
+// reason a supporter who paid is turned away. The limits that must hold exactly are in Postgres (hit, above).
+const countHere = k => { const n = (memCounts.get(k) ?? 0) + 1; memCounts.set(k, n); if (memCounts.size > 5000) memCounts.clear(); return n; };
 export async function overLimit(key, max, windowSec) {
   const bucket = Math.floor(now() / 1e3 / windowSec), k = `${PREFIX()}:rl:${key}:${bucket}`;
-  if (!usingRedis()) {
-    const n = (memCounts.get(k) ?? 0) + 1; memCounts.set(k, n);
-    if (memCounts.size > 5000) memCounts.clear();
-    return n > max;
-  }
-  const n = Number(await redis('INCR', k));
-  if (n === 1) await redis('EXPIRE', k, String(windowSec * 2));
+  if (!usingRedis()) return countHere(k) > max;
+  let n;
+  try { n = Number(await redis('INCR', k)); } catch { return countHere(k) > max; }
+  if (n === 1) await redis('EXPIRE', k, String(windowSec * 2)).catch(() => {});
   return n > max;
 }
 // Same window as overLimit, without counting this call: true when `key` is already over `max`.
 export async function peekLimit(key, max, windowSec) {
   const bucket = Math.floor(now() / 1e3 / windowSec), k = `${PREFIX()}:rl:${key}:${bucket}`;
-  const n = usingRedis() ? Number(await redis('GET', k) ?? 0) : (memCounts.get(k) ?? 0);
+  const here = memCounts.get(k) ?? 0, n = usingRedis() ? await redis('GET', k).then(v => Number(v ?? 0), () => here) : here;
   return n >= max;
 }
 // A count per calendar month (UTC), e.g. payments sent through Coinbase's facilitator, whose free
@@ -240,7 +271,7 @@ export async function monthCount(key, add = 1) {
   if (n === add) await redis('EXPIRE', k, String(40 * 86400));
   return n;
 }
-export const _resetCounts = () => { memCounts.clear(); memLocks.clear(); };
+export const _resetCounts = () => { memCounts.clear(); memLocks.clear(); restUntil = 0; };
 // A short lock shared by every server copy (Redis SET NX EX): true for the first caller only, until it
 // is released or `ttlSec` passes. Used so one signed payment is never being settled twice at once.
 const memLocks = new Map();

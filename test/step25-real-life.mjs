@@ -32,7 +32,7 @@ async function payLink(url, amount) {
   const p = parseSolanaPayUrl(url), ref = String([p.reference].flat()[0]), signature = 'sig' + crypto.randomBytes(8).toString('hex');
   const usdc = v => [{ accountIndex: 1, mint: String(USDC_MINT), amount: String(v) }];
   txs.set(signature, { err: null, blockTime: Math.floor(now() / 1000), accountKeys: ['payer', String(await usdcAccountOf(String(p.recipient))), ref], signatures: [signature], preTokenBalances: usdc(0), postTokenBalances: usdc(Math.round((amount ?? Number(p.amount)) * 1e6)) });
-  seen.set(ref, [signature]);
+  for (const k of [ref, String(await usdcAccountOf(String(p.recipient)))]) seen.set(k, [signature, ...(seen.get(k) ?? [])]); // as on the real chain: under the payment code and the developer's USDC account
 }
 
 let pass = 0, fail = 0;

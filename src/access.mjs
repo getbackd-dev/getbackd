@@ -25,6 +25,7 @@ export const WRONG_PER_IP_HOUR = 30;    // wrong codes from one place per hour, 
 // BACKD_SECRET if set; otherwise one random secret made on first use and kept with the data
 // (Redis on Vercel, or a file on the Railway volume), so nothing has to be typed in.
 let secret = null;
+export const _forgetSecret = () => { secret = null; };
 export async function loadSecret() { secret ??= process.env.BACKD_SECRET || await keptSecret('backd-secret'); return secret; }
 const SECRET = () => {
   if (process.env.BACKD_SECRET) return process.env.BACKD_SECRET;
@@ -83,10 +84,11 @@ export async function startCode(scope, rawEmail, ip, mailOpts) {
   if (!looksLikeEmail(email)) throw new AccessError('bad_email', 'That does not look like an email');
   const key = `${scope}:${email}`;
   const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
+  let sentAt;
   await tx(async q => {
     await q('insert into codes (key) values ($1) on conflict (key) do nothing', [key]);
     const [row] = await q('select sends from codes where key = $1 for update', [key]);
-    const t = now();
+    const t = sentAt = now();
     const sends = row.sends.filter(x => t - x < 3600e3);
     if (sends.length && t - sends.at(-1) < RESEND_COOLDOWN_SEC * 1e3)
       throw new AccessError('too_soon', `Wait ${RESEND_COOLDOWN_SEC} seconds before asking for a new code`, 429);
@@ -100,7 +102,15 @@ export async function startCode(scope, rawEmail, ip, mailOpts) {
       [key, hmac(`${key}:${code}`), t + CODE_TTL_MIN * 60e3, JSON.stringify([...sends, t])]);
   });
   const o = mailOpts(email);
-  await sendCode(email, code, o.appName, o.purpose);
+  try { await sendCode(email, code, o.appName, o.purpose); }
+  catch (e) { // the email service is down or slow: say so, and don't make them wait a minute for a code that never came
+    console.log('unlock code not sent:', String(e.message).split(':')[0]); // not the whole answer: it can repeat the address
+    await tx(async q => {
+      const [row] = await q('select sends from codes where key = $1 for update', [key]);
+      if (row) await q('update codes set sends = $2 where key = $1', [key, JSON.stringify(row.sends.filter(x => x !== sentAt))]);
+    }).catch(() => {});
+    throw new AccessError('email_down', 'The email with your code couldn\'t be sent just now. Try again in a minute', 503);
+  }
   // Same answer whether or not the email has ever paid: no leaking who supports whom.
   return { sent: true, expiresInMin: CODE_TTL_MIN };
 }
@@ -108,7 +118,7 @@ export async function startCode(scope, rawEmail, ip, mailOpts) {
 // ---------- unlock, part 2: check the code, hand back a signed unlock token ----------
 export async function finishUnlock(appId, rawEmail, rawCode, ip = 'local') {
   const email = await checkCode(appId, rawEmail, rawCode, ip, 'unlock code');
-  await checkRequests({ email, scope: appId, late: true }); // someone who paid just after their link ran out finds their access here
+  await checkRequests({ email, scope: appId, late: true, waitMs: 10_000 }); // someone who paid just after their link ran out finds their access here
   // active: whether this email supports the app now, so the popup never says "unlocked" to someone who isn't a supporter.
   // The code just proved it's their inbox, so this tells nobody else anything.
   return { unlockToken: makeToken(appId, email), email, active: (await supporterStatus(email, appId)).active };

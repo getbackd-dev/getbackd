@@ -207,7 +207,7 @@ if (!DEVNET) {
   const { _travel, _resetClock } = await import('../src/store.mjs'); const { LOST_GIVE_UP_MS } = await import('../src/x402.mjs');
   _travel(LOST_GIVE_UP_MS + 60e3);
   r = await pay({ app: appId, email: 'neverlanded@example.com', amount: '5' }, payload(a));
-  check('Long after (it can no longer land) -> claim dropped, the facilitator judges it again', settled === settledBefore + 1 && !Object.keys((await db()).x402lost ?? {}).length, String(r.status));
+  check('Long after (it can no longer land) -> claim dropped, the facilitator judges it again', settled === settledBefore + 1 && !Object.keys((await db()).x402lost ?? {}).includes(lastTx.agentSig), String(r.status));
   _resetClock();
   await fresh(); settleSig = nextSig(); await fakeTx(settleSig, wallet, 5_000_000);
   settleMode = async req => { await new Promise(res => setTimeout(res, 400)); return { success: true, transaction: settleSig, network: req.network, payer: 'AgentWa11et' }; };

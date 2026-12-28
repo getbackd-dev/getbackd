@@ -72,6 +72,7 @@ export async function deliver(email, subject, text, extraHeaders = null) {
   if (process.env.RESEND_API_KEY) headers.Authorization = `Bearer ${process.env.RESEND_API_KEY}`;
   const r = await fetch('https://api.resend.com/emails', {
     method: 'POST', headers,
+    signal: AbortSignal.timeout(10_000),
     body: JSON.stringify({ from: process.env.BACKD_EMAIL_FROM || 'Backd <onboarding@resend.dev>', to: email, subject, text, ...(extraHeaders ? { headers: extraHeaders } : {}) }),
   });
   if (!r.ok) throw Object.assign(new Error(`email provider error ${r.status}: ${(await r.text()).slice(0, 200)}`), { refused: true });

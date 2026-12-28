@@ -16,7 +16,7 @@ import crypto from 'crypto';
 import { x402ResourceServer, HTTPFacilitatorClient } from '@x402/core/server';
 import { encodePaymentRequiredHeader, decodePaymentSignatureHeader, encodePaymentResponseHeader } from '@x402/core/http';
 import { ExactSvmScheme } from '@x402/svm/exact/server';
-import { NETWORK, USDC_MINT, chain, usdcAccountOf } from './solana.mjs';
+import { NETWORK, USDC_MINT, chain, usdcAccountOf, historyBetween } from './solana.mjs';
 import { ACTIVE_DAYS, supporterKey } from './matching.mjs';
 import { developerByAppId, AccessError, minOf } from './access.mjs';
 import { sql, tx, now, lockOnce, unlock, overLimit, peekLimit, monthCount } from './store.mjs';
@@ -92,7 +92,9 @@ export function setFacilitator(f) { facilitator = f; server = null; ready = null
 // agent door, when it uses Coinbase, pauses until the 1st (503, nothing charged). Raising
 // BACKD_FEE_COVER_MONTHLY above 1,000 means agreeing to Coinbase's charge: the owner's call.
 export const countSettle = () => monthCount('settles').catch(() => 0);
-export const settlesThisMonth = () => monthCount('settles', 0).catch(() => 0);
+// Redis not answering: counted as used up. Without the count Backd could run up a bill, and without Redis's one-at-a-time
+// lock nothing is sent this way anyway: the Support button goes back to the usual payment, the agent door says "in a minute".
+export const settlesThisMonth = () => monthCount('settles', 0).catch(() => Infinity);
 export const SETTLES_MONTHLY = () => {
   const n = Number(process.env.BACKD_FEE_COVER_MONTHLY ?? 1000);
   return Number.isFinite(n) && n >= 0 ? n : 1000;
@@ -131,7 +133,7 @@ async function resourceServer() {
     if (!facilitator) {
       const f = facilitatorChoice();
       if (!f.url) throw Object.assign(new Error(f.why), { doorOff: true });
-      facilitator = new HTTPFacilitatorClient({ url: f.url, timeoutMs: 20_000, ...(f.name === 'cdp' ? { createAuthHeaders: cdpAuthHeaders() } : {}) });
+      facilitator = new HTTPFacilitatorClient({ url: f.url, timeoutMs: 12_000, /* asked twice in one request (check, then send), and Vercel stops us at 30 seconds */ ...(f.name === 'cdp' ? { createAuthHeaders: cdpAuthHeaders() } : {}) });
     }
     server = new x402ResourceServer(facilitator).register(X402_NETWORK, new ExactSvmScheme());
   }
@@ -190,6 +192,25 @@ export function payerSignatures(payload) {
 }
 const b58 = getBase58Decoder();
 
+// ---------- payments written down before they are sent ----------
+// From the moment a signed payment is handed to the facilitator the money can move, whatever happens to Backd next: the
+// server stopped at its time limit, the database gone, no answer. So the claim (table x402_lost, found again by the payer's
+// own signature) is saved first, and leaves in the same transaction that records the payment.
+export async function saveClaim({ key, app, email, micro, wallet, reference = null }) {
+  await sql(`insert into x402_lost (key, app, email, micro, at, wallet, reference) values ($1, $2, $3, $4, $5, $6, $7)
+    on conflict (key) do update set app = excluded.app, email = excluded.email, micro = excluded.micro, at = excluded.at, wallet = excluded.wallet,
+      reference = excluded.reference, failed = false`, [key, app, email, String(micro), now(), wallet, reference]);
+}
+// The facilitator says it wasn't sent, or what landed isn't the price: not counted as unfinished, but still looked for until
+// it can no longer land, because the facilitator can be wrong.
+export const claimFailed = key => sql('update x402_lost set failed = true where key = $1', [key]).catch(() => {});
+// Sent, with a transaction id, but not on Solana yet: from here on it is found by that id.
+export const claimSent = (key, signature, bind) => tx(async q => {
+  await q(`insert into x402_pending (signature, app, email, micro, at, bind, reference, wallet)
+    select $2, app, email, micro, $3, $4, reference, wallet from x402_lost where key = $1 on conflict (signature) do nothing`, [key, signature, now(), JSON.stringify(bind)]);
+  await q('delete from x402_lost where key = $1', [key]);
+});
+
 // Finish a payment that was sent but not yet confirmed when the agent was answered. Only a claim Backd
 // itself saved (after its facilitator settled it, for this app and email) can be finished: nobody can
 // claim someone else's transfer by quoting its transaction id.
@@ -198,34 +219,40 @@ export async function finishPending(signature, only = null) {
   const p = (await sql('select * from x402_pending where signature = $1', [sig]))[0] ?? null;
   if (!p || (only && (only.app !== p.app || only.email !== p.email))) return null;
   const dev = await developerByAppId(p.app); if (!dev) return null;
-  const got = await receivedOnChain(sig, dev.wallet, 1, p.bind);
+  const got = await receivedOnChain(sig, p.wallet ?? dev.wallet, 1, p.bind);
   if (got.why === 'transaction not found') return { pending: true };
+  if (got.micro < BigInt(p.micro)) { await sql('delete from x402_pending where signature = $1', [sig]); return { failed: true }; }
+  const record = await recordPayment({ dev, email: p.email, signature: sig, micro: got.micro, blockTime: got.blockTime, payer: got.payer, reference: p.reference }).catch(async e => {
+    if (e.code === 'payment_used') await sql('delete from x402_pending where signature = $1', [sig]); // someone else's already: this claim can never finish
+    throw e; // anything else (the database dropped out): the claim stays for next time
+  });
   await sql('delete from x402_pending where signature = $1', [sig]);
-  if (got.micro < BigInt(p.micro)) return { failed: true };
-  return { record: await recordPayment({ dev, email: p.email, signature: sig, micro: got.micro, blockTime: got.blockTime, payer: got.payer, reference: p.reference }), dev, email: p.email, micro: got.micro, transaction: sig };
+  return { record, dev, email: p.email, micro: got.micro, transaction: sig };
 }
 
-// A payment whose settle call broke off (timeout, network) after it may have been sent: Backd never
-// learned its transaction id. Look for it in the developer's recent USDC history by the agent's own
-// signature. Found and paid in full -> recorded; not found -> still pending (or dropped once old enough
-// that it can no longer land: Solana transactions expire about 90 seconds after they are signed).
+// A payment whose sending broke off (timeout, network, Backd's server stopped): Backd never learned its transaction id.
+// Look for it in the developer's USDC history by the payer's own signature. Found and paid in full -> recorded; not found
+// -> still pending, or dropped once it can no longer land (Solana transactions expire about 90 seconds after they are
+// signed). "Not found" only counts when Solana answered every question and the history reached back far enough.
 export async function finishLost(key) {
   const o = (await sql('select * from x402_lost where key = $1', [String(key)]))[0] ?? null;
   if (!o) return null;
   const dev = await developerByAppId(o.app); if (!dev) return null;
-  const ata = await usdcAccountOf(dev.wallet);
-  const recent = (await chain.signaturesFor(ata, { limit: 30 }).catch(() => [])).filter(s => !s.err).slice(0, 30);
-  const known = new Set((await sql('select signature from payments where signature = any($1)', [recent.map(r => r.signature)])).map(r => r.signature));
-  for (const { signature } of recent) {
+  const ata = await usdcAccountOf(o.wallet ?? dev.wallet);
+  // it can only have landed around the time it was sent; Solana not answering counts as "not sure"
+  let { signatures: around, whole: sure } = await historyBetween(ata, o.at / 1000 - 120, (o.at + LOST_GIVE_UP_MS) / 1000).catch(() => ({ signatures: [], whole: false }));
+  const known = new Set((await sql('select signature from payments where signature = any($1)', [around])).map(r => r.signature));
+  for (const signature of around) {
     if (known.has(signature)) continue;
-    const tx = await chain.getTransaction(signature).catch(() => null);
-    if (!tx?.signatures?.includes(key)) continue;
-    const got = readTransfer(tx, ata, [key]);
-    await sql('delete from x402_lost where key = $1', [key]);
-    if (got.micro < BigInt(o.micro)) return { failed: true };
-    return { record: await recordPayment({ dev, email: o.email, signature, micro: got.micro, blockTime: got.blockTime, payer: got.payer, reference: o.reference }), dev, email: o.email, micro: got.micro, transaction: signature };
+    const t = await chain.getTransaction(signature).catch(() => null);
+    if (!t) { sure = false; continue; }
+    if (!t.signatures?.includes(key)) continue;
+    const got = readTransfer(t, ata, [key]);
+    if (got.micro < BigInt(o.micro)) { await sql('delete from x402_lost where key = $1', [key]); return { failed: true }; }
+    return { record: await recordPayment({ dev, email: o.email, signature, micro: got.micro, blockTime: got.blockTime, payer: got.payer, reference: o.reference, claim: key }), dev, email: o.email, micro: got.micro, transaction: signature };
   }
-  if (o.at < now() - LOST_GIVE_UP_MS) { await sql('delete from x402_lost where key = $1', [key]); return { expired: true }; }
+  const age = now() - o.at;
+  if ((sure && age > LOST_GIVE_UP_MS) || age > 2 * 864e5) { await sql('delete from x402_lost where key = $1', [key]); return { expired: true }; }
   return { pending: true };
 }
 export const LOST_GIVE_UP_MS = 10 * 60e3;
@@ -260,7 +287,7 @@ export async function agentSupport(ask, payment, { resourceUrl, ip = 'unknown' }
     if (r.failed) throw new AccessError('not_confirmed', 'Backd could not confirm this payment on Solana: the developer did not receive the price.', 502);
     return { status: 200, headers: {}, body: doneBody(dev, email, r.record, r.micro, String(ask.transaction)) };
   }
-  if (await overFreeSettles()) throw pausedThisMonth();
+  if (await overFreeSettles()) throw (await settlesThisMonth()) === Infinity ? unavailable() : pausedThisMonth();
   if (await overAppShare(dev.appId)) throw appPaused();
   const srv = await resourceServer().catch(e => {
     if (e.doorOff) throw doorOff();
@@ -293,15 +320,6 @@ export async function agentSupport(ask, payment, { resourceUrl, ip = 'unknown' }
   const bind = payerSignatures(payload);
   if (!bind.length) return askForPayment('invalid_payment: no signed Solana transaction in the payment', payload);
 
-  // A payment whose settle broke off earlier: find it on chain instead of sending it again.
-  if ((await sql('select 1 from x402_lost where key = $1', [bind[0]])).length) {
-    const r = await finishLost(bind[0]);
-    if (r?.record) return { status: 200, headers: {}, body: doneBody(r.dev, r.email, r.record, r.micro, r.transaction) };
-    if (r?.pending) return pendingAnswer(null, 'This payment may already have been sent. Do not pay again: Backd is checking Solana for it. Ask again in a minute with the same payment.');
-    if (r?.failed) throw new AccessError('not_confirmed', 'Backd could not confirm this payment on Solana: the developer did not receive the price.', 502);
-    // expired: it never landed, so it can't be charged any more; carry on and let the facilitator judge it
-  }
-
   // This app's share or this wallet's day may have run out since the 402 (nothing has been sent yet)
   const agentWallet = agentWalletOf(payload, match.extra?.feePayer);
   if (await overAppShare(dev.appId)) throw appPaused();
@@ -309,8 +327,16 @@ export async function agentSupport(ask, payment, { resourceUrl, ip = 'unknown' }
 
   // One settle at a time per signed payment, across every server copy (x402 "duplicate settlement").
   const lockKey = `x402:${bind[0]}`;
-  if (!(await lockOnce(lockKey, 150))) throw new AccessError('payment_in_progress', 'This payment is already being processed. Wait a minute, then ask again with the same payment.', 409);
+  if (!(await lockOnce(lockKey, 150).catch(() => { throw unavailable(); }))) throw new AccessError('payment_in_progress', 'This payment is already being processed. Wait a minute, then ask again with the same payment.', 409);
   try {
+    // A payment whose settle broke off earlier: find it on chain instead of sending it again.
+    if ((await sql('select 1 from x402_lost where key = $1 and not failed', [bind[0]])).length) {
+      const r = await finishLost(bind[0]);
+      if (r?.record) return { status: 200, headers: {}, body: doneBody(r.dev, r.email, r.record, r.micro, r.transaction) };
+      if (r?.pending) return pendingAnswer(null, 'This payment may already have been sent. Do not pay again: Backd is checking Solana for it. Ask again in a minute with the same payment.');
+      if (r?.failed) throw new AccessError('not_confirmed', 'Backd could not confirm this payment on Solana: the developer did not receive the price.', 502);
+      // expired: it never landed, so it can't be charged any more; carry on and let the facilitator judge it
+    }
     let v;
     try { v = await srv.verifyPayment(payload, match); }
     catch (e) {
@@ -319,35 +345,44 @@ export async function agentSupport(ask, payment, { resourceUrl, ip = 'unknown' }
     }
     if (v && v.isValid === false) return askForPayment(`invalid_payment: ${v.invalidReason || 'rejected by the facilitator'}`, payload);
     let s;
+    await saveClaim({ key: bind[0], app: dev.appId, email, micro, wallet: dev.wallet });
     await Promise.all([countSettle(), countAppShare(dev.appId),
       agentWallet ? overLimit(agentWalletKey(agentWallet), Infinity, 86400).catch(() => false) : null]);
     try { s = await srv.settlePayment(payload, match); }
     catch (e) {
       if (e?.name === 'SettleError') s = { success: false, errorReason: e.errorReason, transaction: e.transaction ?? '', network: e.network ?? X402_NETWORK, payer: e.payer };
       else {
-        // Timeout or broken connection: the payment may or may not have been sent. Keep a claim so
-        // the agent is not asked to pay twice, and find it on chain later by the agent's signature.
+        // Timeout or broken connection: the payment may or may not have been sent. The claim stays, so
+        // the agent is not asked to pay twice, and it is found on chain later by the agent's signature.
         console.log('x402: settle broke off:', e.message);
-        await sql('insert into x402_lost (key, app, email, micro, at) values ($1, $2, $3, $4, $5) on conflict (key) do nothing', [bind[0], dev.appId, email, String(micro), now()]);
         return pendingAnswer(null, 'The payment service did not answer in time, so this payment may or may not have gone through. Do not pay again. Ask again in a minute with the same payment and Backd will check Solana.');
       }
     }
     const sent = String(s?.transaction ?? '');
-    if (!s?.success && !(s?.errorReason === 'settlement_pending' && sent)) return askForPayment(`payment_failed: ${s?.errorReason || 'the facilitator could not submit it'}`, payload, { ...s, success: false });
+    const failedAnswer = () => askForPayment(`payment_failed: ${s?.errorReason || 'the facilitator could not submit it'}`, payload, { ...s, success: false });
+    // Whatever it says, a transaction id means something was sent: Solana decides, before the agent is asked to pay again.
+    if (!s?.success && !sent) { await claimFailed(bind[0]); return failedAnswer(); }
 
     // Don't take the facilitator's word for it: read the transaction from Solana and check that it is
     // the one the agent signed and that the developer's USDC account received at least the price.
-    const got = await receivedOnChain(sent, dev.wallet, 8, bind);
+    const got = await receivedOnChain(sent, dev.wallet, CONFIRM_TRIES, bind);
     if (got.micro < BigInt(micro)) {
       console.log('x402: settled but not confirmed on chain:', got.why);
       if (got.why === 'transaction not found') { // slow network: keep the claim and finish it later
-        await sql('insert into x402_pending (signature, app, email, micro, at, bind) values ($1, $2, $3, $4, $5, $6) on conflict (signature) do nothing',
-          [sent, dev.appId, email, String(micro), now(), JSON.stringify(bind)]);
+        await claimSent(bind[0], sent, bind).catch(() => {}); // not saved: the first claim is still there
         return pendingAnswer(sent, 'The payment was sent but Solana has not confirmed it yet. Do not pay again. Backd will finish it on its own; or ask again in a minute with the same app, email and amount plus transaction=<this transaction>.');
       }
+      await claimFailed(bind[0]);
+      if (got.why === FAILED_ON_CHAIN) return failedAnswer(); // Solana refused it: nothing was paid
       throw new AccessError('not_confirmed', 'Backd could not confirm this payment on Solana: the developer did not receive the price.', 502);
     }
-    const record = await recordPayment({ dev, email, signature: sent, micro: got.micro, blockTime: got.blockTime, payer: s.payer ?? got.payer });
+    let record;
+    try { record = await recordPayment({ dev, email, signature: sent, micro: got.micro, blockTime: got.blockTime, payer: s.payer ?? got.payer, claim: bind[0] }); }
+    catch (e) { // paid, but the database dropped out: the claim is saved, so this is "wait", never "pay again"
+      if (e instanceof AccessError) throw e;
+      console.log('x402: paid, not recorded yet:', e.message);
+      return pendingAnswer(sent, 'The payment went through, but Backd could not write it down yet. Do not pay again: Backd will finish it on its own.');
+    }
     const settle = { ...s, success: true };
     return { status: 200, headers: { 'PAYMENT-RESPONSE': encodePaymentResponseHeader(settle) }, settle,
       body: doneBody(dev, email, record, got.micro, sent) };
@@ -360,8 +395,9 @@ const doneBody = (dev, email, record, micro, transaction) => ({ ok: true, app: d
 
 // USDC (Backd's mint) that the developer's account received in one transaction, by balance change.
 // `bind`: the agent's signatures; the transaction must carry one of them (else it is someone else's).
+export const FAILED_ON_CHAIN = 'transaction failed on chain';
 function readTransfer(tx, ata, bind) {
-  if (tx.err) return { micro: 0n, why: 'transaction failed on chain' };
+  if (tx.err) return { micro: 0n, why: FAILED_ON_CHAIN };
   if (bind?.length && !bind.some(s => tx.signatures?.includes(s))) return { micro: 0n, why: 'not the transaction the agent signed' };
   const idx = tx.accountKeys.indexOf(String(ata));
   const bal = arr => arr?.find(b => b.accountIndex === idx && b.mint === String(USDC_MINT));
@@ -369,7 +405,8 @@ function readTransfer(tx, ata, bind) {
   const micro = post ? BigInt(post.amount) - BigInt(pre?.amount ?? '0') : 0n;
   return { micro, blockTime: tx.blockTime, payer: tx.accountKeys[0], why: micro > 0n ? null : 'developer received no USDC' };
 }
-export async function receivedOnChain(signature, wallet, tries = 8, bind = null) {
+export const CONFIRM_TRIES = 5; // about 6 seconds; after that the claim waits and the page or the agent asks again
+export async function receivedOnChain(signature, wallet, tries = CONFIRM_TRIES, bind = null) {
   if (!signature) return { micro: 0n, why: 'no transaction id from the facilitator' };
   const ata = await usdcAccountOf(wallet);
   for (let i = 0; i < tries; i++) {       // "confirmed" can lag the facilitator's answer by a moment
@@ -383,14 +420,15 @@ export async function receivedOnChain(signature, wallet, tries = 8, bind = null)
 // Same records as a widget payment: one payment per transaction (so one transfer can never be used
 // twice), and the supporter's 30 days, per app. `reference`: a Support-button payment link whose fee
 // Coinbase paid (src/feecover.mjs): the payment is logged under that link and the link is marked paid.
-export async function recordPayment({ dev, email, signature, micro, blockTime, payer, reference = null }) {
+export async function recordPayment({ dev, email, signature, micro, blockTime, payer, reference = null, claim = null }) {
   const paidAt = (blockTime ?? Math.floor(now() / 1000)) * 1000, until = paidAt + ACTIVE_DAYS * 864e5;
   return tx(async q => {
     await addPayment(q, { signature, reference: reference ?? `x402:${sha(signature).slice(0, 16)}`, email, app: dev.appId, via: reference ? 'feecover' : 'x402',
       amountUsdc: Number(micro) / 1e6, payer, paidAt }, now());
-    if (reference) await q("update pay_links set status = 'paid', signature = $2 where reference = $1 and app = $3", [reference, signature, dev.appId]);
+    if (reference) await q("update pay_links set status = 'paid', signature = coalesce(signature, $2) where reference = $1 and app = $3", [reference, signature, dev.appId]);
     // the row now in the log (ours, or one saved earlier): it must be for this person and app
     const seen = paymentOf((await q('select * from payments where signature = $1', [signature]))[0]);
+    if (claim) await q('delete from x402_lost where key = $1', [claim]); // written down now: nothing left to look for
     if (seen.email !== email || seen.app !== dev.appId) throw new AccessError('payment_used', 'This payment was already used for someone else', 409);
     return giveAccess(q, { scope: dev.appId, email, app: dev.appId, developer: dev.wallet, until, lastPayment: signature });
   });

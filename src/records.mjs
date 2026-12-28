@@ -42,7 +42,8 @@ export async function addPayment(q, p, now, supporter) {
 export async function giveAccess(q, { scope, email, app, developer, until, lastPayment }) {
   const [r] = await q(`insert into supporters (scope, email, app, developer, active_until, last_payment) values ($1, $2, $3, $4, $5, $6)
     on conflict (scope, email) do update set app = excluded.app, developer = excluded.developer,
-      active_until = greatest(supporters.active_until, excluded.active_until), last_payment = excluded.last_payment
+      active_until = greatest(supporters.active_until, excluded.active_until),
+      last_payment = case when excluded.active_until >= supporters.active_until then excluded.last_payment else supporters.last_payment end
     returning *`, [scope, email, app ?? null, developer, until, lastPayment ?? null]);
   await forgetAppInfo(app); // the Support button's supporter count changes
   return supporterOf(r);

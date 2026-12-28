@@ -193,13 +193,19 @@ export async function phoneFinish(req, b, ip, resourceUrl) {
   const sig = tx.signatures[f.conn.address];
   const signedByPayer = keys[0] === f.conn.address && sig && nacl.sign.detached.verify(Uint8Array.from(tx.messageBytes), Uint8Array.from(sig), Uint8Array.from(getBase58Encoder().encode(f.conn.address)));
   if (!signedByPayer || !keys.includes(req.reference)) { await securityEvent('bad_signature', ip, 'phone-pay-tx'); throw badAnswer(); }
-  let signature;
-  try { signature = await chain.sendRaw(Buffer.from(raw).toString('base64')); }
+  const { signature = toB58(sig) } = await sendSigned(Buffer.from(raw).toString('base64'));
+  return { sent: true, signature, remembered: await rememberAfter(b, f).catch(() => undefined) }; // sent is sent, whatever else fails
+}
+// Send a signed payment. "Not sent" is only said when that is certain: told so by mistake, a supporter pays twice.
+export async function sendSigned(base64) {
+  try { return { sent: true, signature: await chain.sendRaw(base64) }; }
   catch (e) {
-    if (/blockhash/i.test(e.message)) throw new AccessError('too_slow', 'That took a little too long. Tap the wallet again to approve a fresh payment', 409);
+    const why = `${e?.message} ${e?.cause?.message ?? ''}`; // Solana's reason is in the cause: the message only says "simulation failed"
+    if (/already been processed/i.test(why)) return { sent: true }; // the first try did arrive
+    if (/RPC unavailable/i.test(why)) return { sent: true };        // no answer: it may have, so the page keeps watching for it
+    if (/blockhash/i.test(why)) throw new AccessError('too_slow', 'That took a little too long. Tap the wallet again to approve a fresh payment', 409);
     throw new AccessError('send_failed', 'The payment could not be sent. Check your wallet has the USDC and a little SOL, then try again', 400);
   }
-  return { sent: true, signature, remembered: await rememberAfter(b, f) };
 }
 // After a payment was sent: remember this wallet on this browser (one trip next time), and end the flow.
 async function rememberAfter(b, f) {
@@ -216,7 +222,7 @@ async function rememberAfter(b, f) {
 async function finishCovered(req, b, f, raw, ip, resourceUrl) {
   try {
     const r = await settleCovered(req, Buffer.from(raw).toString('base64'), { ip, resourceUrl, payer: f.conn.address });
-    return { sent: true, pending: !!r.pending, remembered: await rememberAfter(b, f) };
+    return { sent: true, pending: !!r.pending, remembered: await rememberAfter(b, f).catch(() => undefined) };
   } catch (e) {
     if (e.code === 'cover_unavailable') { f.noCover = true; await saveFlow(b.token, f); }
     throw e;

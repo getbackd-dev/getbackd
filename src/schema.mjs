@@ -111,6 +111,12 @@ create table if not exists x402_lost (key text primary key, app text not null, e
 -- reference = the payment link they pay, so finishing one also marks that link paid.
 alter table x402_pending add column if not exists reference text;
 alter table x402_lost add column if not exists reference text;
+-- Every such payment is written in x402_lost BEFORE it is handed over to be sent, and taken out once it is recorded: a
+-- server that stops in between loses nothing. wallet = who was to be paid (the app may change its payout wallet meanwhile);
+-- failed = the service said it wasn't sent (looked for a while anyway, and not counted as unfinished on /health).
+alter table x402_pending add column if not exists wallet text;
+alter table x402_lost add column if not exists wallet text;
+alter table x402_lost add column if not exists failed boolean not null default false;
 
 -- Pay by Card: a card payment whose USDC may not have been sent on to the app yet (src/cardunsent.mjs).
 -- Made when Coinbase is asked for the order (paid_at empty until Coinbase says the order is done); dropped

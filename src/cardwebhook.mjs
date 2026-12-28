@@ -61,7 +61,7 @@ export function readEvent(ev) {
 export async function webhookSecret() {
   const env = String(process.env.BACKD_CDP_WEBHOOK_SECRET || '').trim();
   if (env) return env;
-  return (await keptValue(KEPT).catch(() => null))?.secret || null;
+  return (await keptValue(KEPT))?.secret || null;
 }
 
 async function rawBody(req) {
@@ -79,7 +79,7 @@ export async function handleWebhook(req, res, { ip, note }) {
   if (req.method === 'HEAD') return reply(200, {});
   if (req.method !== 'POST') return reply(405, { error: 'method_not_allowed' });
   if (await overLimit(`cbhook:${ip}`, WEBHOOK_PER_HOUR, 3600)) return reply(429, { error: 'slow_down' });
-  const secret = await webhookSecret().catch(() => null);
+  let secret; try { secret = await webhookSecret(); } catch { return reply(503, { error: 'try_again' }); } // Redis down: Coinbase sends it again
   if (!secret) return reply(404, { error: 'not_found' });
   const raw = await rawBody(req);
   if (!raw) return reply(413, { error: 'too_big' });

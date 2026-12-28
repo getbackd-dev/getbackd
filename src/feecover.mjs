@@ -37,7 +37,7 @@ import { sql, now, lockOnce, unlock, securityEvent, overLimit, peekLimit } from 
 import { refuseSanctioned } from './sanctions.mjs';
 import {
   x402Server, facilitatorChoice, X402_NETWORK, PAY_WINDOW_SEC, MAX_PAYMENT_HEADER, payerSignatures, receivedOnChain,
-  recordPayment, countSettle, settlesThisMonth, finishPending, finishLost, PER_APP_MONTHLY, appShareUsed, countAppShare,
+  recordPayment, countSettle, settlesThisMonth, finishPending, finishLost, saveClaim, claimFailed, claimSent, CONFIRM_TRIES, FAILED_ON_CHAIN, PER_APP_MONTHLY, appShareUsed, countAppShare,
 } from './x402.mjs';
 import { pickPriorityFee, ownWallet } from './paytx.mjs';
 
@@ -226,7 +226,7 @@ export async function settleCovered(req, transaction, { ip, resourceUrl, payer =
   const micro = BigInt(Math.round(req.amountAsked * 10 ** USDC_DECIMALS));
 
   const lockKey = `feecover:${req.reference}`;
-  if (!(await lockOnce(lockKey, 150))) throw new AccessError('payment_in_progress', 'This payment is already being sent. Wait a moment', 409);
+  if (!(await lockOnce(lockKey, 150).catch(() => { throw unavailable(); }))) throw new AccessError('payment_in_progress', 'This payment is already being sent. Wait a moment', 409);
   try {
     let v;
     try { v = await srv.verifyPayment(payload, terms); }
@@ -245,32 +245,39 @@ export async function settleCovered(req, transaction, { ip, resourceUrl, payer =
       throw new AccessError('cover_refused', 'That payment didn\'t go through. Nothing was paid. Approve once more to try again', 502);
     }
     let s;
+    await saveClaim({ key: bind[0], app: dev.appId, email: req.email, micro, wallet: dev.wallet, reference: req.reference }); // before it is sent (src/x402.mjs)
     await Promise.all([countSettle(), countShare(req, seen.payer)]);
     try { s = await srv.settlePayment(payload, terms); }
     catch (e) {
       if (e?.name === 'SettleError') s = { success: false, errorReason: e.errorReason, transaction: e.transaction ?? '' };
       else {
-        // Timeout or broken connection: it may or may not have been sent. Find it later by the
+        // Timeout or broken connection: it may or may not have been sent. The claim finds it later by the
         // supporter's signature (finishLost); the popup says "don't pay again".
         console.log('feecover: settle broke off:', e.message);
-        await sql('insert into x402_lost (key, app, email, micro, at, reference) values ($1, $2, $3, $4, $5, $6) on conflict (key) do nothing',
-          [bind[0], dev.appId, req.email, String(micro), now(), req.reference]);
         return { sent: true, pending: true };
       }
     }
     const sent = String(s?.transaction ?? '');
-    if (!s?.success && !(s?.errorReason === 'settlement_pending' && sent)) { console.log('feecover: not sent:', s?.errorReason); throw unavailable(); }
-    const got = await receivedOnChain(sent, dev.wallet, 8, bind);
+    if (!s?.success && s?.errorReason !== 'settlement_pending') console.log('feecover: not sent:', s?.errorReason, sent ? '(but it names a transaction)' : '');
+    if (!s?.success && !sent) { await claimFailed(bind[0]); throw unavailable(); }
+    // Whatever it says, a transaction id means something was sent: Solana decides, before anyone is asked to pay again.
+    const got = await receivedOnChain(sent, dev.wallet, CONFIRM_TRIES, bind);
     if (got.micro < micro) {
       if (got.why === 'transaction not found') {
-        await sql('insert into x402_pending (signature, app, email, micro, at, bind, reference) values ($1, $2, $3, $4, $5, $6, $7) on conflict (signature) do nothing',
-          [sent, dev.appId, req.email, String(micro), now(), JSON.stringify(bind), req.reference]);
+        await claimSent(bind[0], sent, bind).catch(() => {}); // not saved: the first claim is still there
         return { sent: true, pending: true, signature: sent };
       }
+      await claimFailed(bind[0]);
       console.log('feecover: sent but not confirmed on chain:', got.why);
+      if (got.why === FAILED_ON_CHAIN) throw unavailable(false); // Solana refused it: nothing was paid
       throw new AccessError('not_confirmed', 'Backd could not confirm this payment on Solana. If USDC left your wallet, contact the app.', 502);
     }
-    await recordPayment({ dev, email: req.email, signature: sent, micro: got.micro, blockTime: got.blockTime, payer: seen.payer, reference: req.reference });
+    try { await recordPayment({ dev, email: req.email, signature: sent, micro: got.micro, blockTime: got.blockTime, payer: seen.payer, reference: req.reference, claim: bind[0] }); }
+    catch (e) { // paid, but the database dropped out: the claim is saved, so the popup waits instead of asking to pay again
+      if (e instanceof AccessError) throw e;
+      console.log('feecover: paid, not recorded yet:', e.message);
+      return { sent: true, pending: true, signature: sent };
+    }
     return { sent: true, signature: sent };
   } finally { await unlock(lockKey).catch(() => {}); }
 }

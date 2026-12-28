@@ -49,11 +49,13 @@ export const RPC_PROVIDER = process.env.BACKD_RPC ? 'custom' : helius ? 'helius'
 const urls = primaryUrl === NETWORK.publicRpc ? [primaryUrl] : [primaryUrl, NETWORK.publicRpc];
 const transports = urls.map(url => createDefaultRpcTransport({ url }));
 const busy = e => e?.context?.statusCode === 429; // "too many requests": worth a short wait and one more try
+export const RPC_WAIT_MS = 4000; // a service that takes longer is treated as down, so the public one gets its turn in time
 async function failoverTransport(config) {
   let last;
   for (const t of transports) {
     for (let attempt = 0; attempt < 3; attempt++) {
-      try { return await t(config); } catch (e) { last = e; }
+      const late = AbortSignal.timeout(RPC_WAIT_MS);
+      try { return await t({ ...config, signal: config.signal ? AbortSignal.any([config.signal, late]) : late }); } catch (e) { last = e; }
       if (!busy(last)) break;
       await new Promise(r => setTimeout(r, 400 * 2 ** attempt)); // 0.4s, then 0.8s
     }
@@ -68,10 +70,10 @@ const C = COMMITMENT;
 
 // ---------- the few chain questions Backd asks (tests replace these with a fake chain) ----------
 export const chain = {
-  // signatures of transactions that touched an address, newest first: [{signature, err}]
-  async signaturesFor(addr, { limit } = {}) {
-    const list = await rpc.getSignaturesForAddress(address(String(addr)), { commitment: C, ...(limit ? { limit } : {}) }).send();
-    return list.map(s => ({ signature: s.signature, err: s.err }));
+  // signatures of transactions that touched an address, newest first: [{signature, err, blockTime}]. before: only older than that one
+  async signaturesFor(addr, { limit, before } = {}) {
+    const list = await rpc.getSignaturesForAddress(address(String(addr)), { commitment: C, ...(limit ? { limit } : {}), ...(before ? { before } : {}) }).send();
+    return list.map(s => ({ signature: s.signature, err: s.err, blockTime: s.blockTime == null ? null : Number(s.blockTime) }));
   },
   // one transaction in a small, plain shape, or null if not found (yet)
   async getTransaction(signature) {
@@ -113,6 +115,21 @@ export const chain = {
     return list.map(f => Number(f.prioritizationFee));
   },
 };
+
+// Successful transactions of one token account between two moments (seconds), newest first, a page of 1,000 at a time.
+// whole: false when it didn't reach back to `from` (too many transactions, or the time is missing). Throws like the rest.
+export const HISTORY_PAGES = 5;
+export async function historyBetween(tokenAccount, from, to = Infinity) {
+  const found = []; let before;
+  for (let page = 0; page < HISTORY_PAGES; page++) {
+    const list = await chain.signaturesFor(tokenAccount, { limit: 1000, ...(before ? { before } : {}) });
+    found.push(...list.filter(s => !s.err && (s.blockTime == null || (s.blockTime >= from && s.blockTime <= to))).map(s => s.signature));
+    const last = list.at(-1);
+    if (list.length < 1000 || (last.blockTime != null && last.blockTime < from)) return { signatures: found, whole: true };
+    before = last.signature;
+  }
+  return { signatures: found, whole: false };
+}
 
 // ---------- small helpers ----------
 export const isWalletAddress = s => typeof s === 'string' && isAddress(s.trim());

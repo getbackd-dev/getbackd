@@ -1,0 +1,39 @@
+/* The support page (/support/<appId>, src/supportpage.mjs) and the renewal pages (/renew/<id>, src/renewal.mjs). Dark only, like the rest of Backd's own pages (10-brand/design.md). */
+@font-face { font-family: "Geist"; src: url("/me/geist.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+:root { color-scheme: dark; --bg: #09090A; --line: #1F1F23; --text: #F5F5F6; --muted: #A1A1AA; --focus: hsl(210 100% 63%);
+  --font: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+* { box-sizing: border-box; min-width: 0; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body { font: 16px/1.55 var(--font); min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; overflow-x: clip; -webkit-font-smoothing: antialiased; }
+[hidden] { display: none !important; }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+.sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+header { height: 64px; flex: none; display: flex; align-items: center; justify-content: center; }
+header a { display: flex; border-radius: 6px; }
+.logo { display: block; height: 27px; width: calc(27px * 435.06 / 134.19); }
+main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 24px 16px max(56px, env(safe-area-inset-bottom)); }
+backd-support:not(:defined) { min-height: 320px; } /* the popup's own height, so nothing moves when it draws */
+.test { margin: 0; font-size: 14px; color: var(--muted); text-align: center; }
+.facts { list-style: none; margin: 0; padding: 0; width: min(340px, 100%); font-size: 14px; line-height: 1.5; color: var(--muted); }
+.facts li { padding: 12px 0; border-top: 1px solid var(--line); text-wrap: pretty; }
+.facts li:first-child { border-top: 0; }
+.facts b, .next b { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
+.next, .none { width: min(340px, 100%); text-align: center; }
+.none { width: min(440px, 100%); }
+.next h2 { margin: 0 0 8px; font-size: 20px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2; }
+.none h1 { margin: 0 0 12px; font-size: clamp(30px, 6vw, 44px); font-weight: 600; letter-spacing: -.04em; line-height: 1.05; text-wrap: balance; }
+.next p, .none p { margin: 0; color: var(--muted); text-wrap: pretty; }
+/* the renewal pages */
+.ask, .note h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -.03em; line-height: 1.1; text-align: center; text-wrap: balance; overflow-wrap: anywhere; }
+.ask + .test { margin-top: -12px; }
+.test { max-width: 340px; text-wrap: balance; overflow-wrap: anywhere; }
+.note { width: min(340px, 100%); display: grid; gap: 16px; justify-items: center; text-align: center; }
+.note p { margin: 0; color: var(--muted); text-wrap: pretty; overflow-wrap: anywhere; }
+.note form { margin-top: 8px; }
+.btn { height: 48px; padding: 0 24px; border-radius: 999px; border: 1px solid #2E2E34; background: none; color: var(--text); font: 500 16px var(--font); cursor: pointer; }
+.btn:hover { border-color: var(--muted); }
+.btn.main { background: var(--text); border-color: var(--text); color: var(--bg); }
+.btn.main:hover { background: #fff; }
+.btn:active { transform: translateY(1px); }

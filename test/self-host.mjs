@@ -67,6 +67,10 @@ try {
   check((await get('/widget/backd-widget.mjs')).status === 200, 'the widget loads from this server');
   const dash = await get('/dashboard');
   check(dash.status === 200 && dash.type.startsWith('text/html'), '/dashboard loads');
+  const me = await get('/me');
+  check(me.status === 200 && me.type.startsWith('text/html') && (await get('/me/geist.woff2')).type === 'font/woff2', '/me (the supporter page) loads, font included');
+  check((await get(`/support/${reg.body.appId}?amount=5`)).type.startsWith('text/html'), '/support/<app id> (the link anyone can share) loads');
+  check((await get('/newsletter/confirm')).status === 404, "the hosted service's newsletter isn't here");
   check((await get('/robots.txt')).text.includes('Disallow: /dashboard'), 'robots.txt comes from public/');
   check((await get('/privacy')).status === 404, '/privacy is 404 until you add public/privacy.html (the guide says so)');
 

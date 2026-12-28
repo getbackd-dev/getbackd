@@ -24,6 +24,10 @@ export const baseCSS = `
   --bk-card:#FFFFFF;--bk-border:#E4E4E7;--bk-text:#18181B;--bk-muted:#5B5B63;--bk-input:#F4F4F5;--bk-seg-on:#18181B;--bk-seg-on-text:#FFFFFF;--bk-err:#B91C1C;
   color: var(--bk-text); }
 :host([position="bottom-left"]) { right: auto; left: 16px; }
+:host([page]) { position: static; display: block; }
+:host([page]) .root { align-items: center; }
+:host([page]) .ok + .head { padding-bottom: 8px; }
+:host([page]) .launcher, :host([page]) .x, :host([page]) .foot .link, :host([page]) [data-act="done"] { display: none; }
 :host([data-theme="dark"]) { ${DARK} }
 @media (prefers-color-scheme: dark) { :host(:not([data-theme="light"])) { ${DARK} } }
 *, *::before, *::after { box-sizing: border-box; }
@@ -176,12 +180,34 @@ input.code { height: 54px; font-size: 26px; font-weight: 600; letter-spacing: .4
 .ok path { stroke-dasharray: 24; stroke-dashoffset: 24; animation: bk-draw .38s .18s ease forwards; }
 @keyframes bk-pop { from { transform: scale(.4); opacity: 0; } }
 @keyframes bk-draw { to { stroke-dashoffset: 0; } }
+/* "Email me when it's time to renew" on the thank-you screen: a box that starts empty. Both of its small lines sit in the same
+   place, so ticking it changes nothing's size. */
+.remind { position: relative; display: flex; align-items: center; gap: 10px; align-self: stretch; min-height: 64px; padding: 10px 12px; border-radius: 14px;
+  border: 1px solid var(--bk-border); background: var(--bk-input); color: var(--bk-text); text-align: left; cursor: pointer;
+  -webkit-tap-highlight-color: transparent; transition: border-color .15s; }
+.remind:hover { border-color: var(--bk-muted); }
+.remind:has(:focus-visible) { outline: 2px solid var(--bk-muted); outline-offset: 2px; }
+.remind input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.rtick { flex: none; width: 24px; height: 24px; border-radius: 8px; border: 1.5px solid var(--bk-muted); display: grid; place-items: center; color: transparent;
+  transition: background .18s, border-color .18s; }
+.rtick svg { width: 15px; height: 15px; }
+.rtick path { stroke-width: 3; stroke-dasharray: 24; stroke-dashoffset: 24; transition: stroke-dashoffset .28s ease .05s; }
+.remind input:checked + .rtick { background: var(--bk-seg-on); border-color: var(--bk-seg-on); color: var(--bk-seg-on-text); }
+.remind input:checked + .rtick path { stroke-dashoffset: 0; }
+.rt { display: grid; gap: 1px; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.35; }
+.rs { display: grid; font-size: 13px; font-weight: 400; color: var(--bk-muted); }
+.rs span { grid-area: 1 / 1; transition: opacity .2s; }
+.rs .on, .remind input:checked ~ .rt .off { opacity: 0; }
+.remind input:checked ~ .rt .on { opacity: 1; }
+.forw { font-size: 13px; color: var(--bk-muted); margin-top: 4px; overflow-wrap: anywhere; }
+.wal.off { pointer-events: none; opacity: .55; }
+.qr.off { display: grid; place-items: center; color: #18181B; }
 ${SWIRL_CSS}.bk-swirl { --bk-swirl-size: 15px; }
 @media (prefers-reduced-motion: reduce) {
   .panel, .panel.open, .views, .thumb, .x, .bk-btn { transition: none; }
   .launcher .launch, .launcher .launch .face, .launcher .launch .face[aria-hidden="true"], .launcher .launch::before, .launcher .launch::after, .launcher .dots { transition: none; }
   .step.in-r, .step.in-l, .roll > span, .shake, .ok, .backd-glow.flash, .qrbox { animation: none; }
-  .wal { transition: none; }
+  .wal, .remind, .rtick, .rtick path, .rs span { transition: none; }
   .ok path { animation: none; stroke-dashoffset: 0; }
 }
 `;

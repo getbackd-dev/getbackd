@@ -19,8 +19,8 @@ Your job: look at the app in this workspace and tell the developer, in a short r
 - Web apps only. USDC on Solana only. Test network (devnet, test USDC) for now. No cards, invoices, refunds, subscriptions or payouts in other currencies.
 
 ## Look for
-1. Fit: is this a web app that runs in a browser? Is there a server or serverless functions (Express, Next.js routes, Flask, Vercel/Netlify functions...) that can keep a secret key? A static site can show the Support button but can't lock features securely. Native mobile, desktop-only, CLI or browser-extension-only apps are not a fit. If the app must take card payments or sells per-seat plans, Backd isn't the right tool: say so.
-2. Users: does it already have sign-in? If yes, note where the logged-in user is known, so Supporter access can also be saved on their account after the server says yes. If no, the per-browser unlock is enough to start.
+1. Fit: is this a web app that runs in a browser? Is there a server or serverless functions (Express, Next.js routes, Flask, Vercel/Netlify functions...) that can keep a secret key? A static site can show the Support button but can't lock features: don't lock anything there unless a serverless function is added first. Native mobile, desktop-only, CLI or browser-extension-only apps are not a fit. If the app must take card payments or sells per-seat plans, Backd isn't the right tool: say so.
+2. Users: does it already have sign-in? If yes, note where the logged-in user is known, so Supporter access can also be saved on their account (the answer's email and activeUntil) after the server says yes; otherwise it stays with the browser. If no, the per-browser unlock is enough to start.
 3. Support button: the main HTML page or root layout where the button would sit (one place, every page). Point out anything already in the bottom-right corner (chat bubble, cookie banner) and suggest bottom-left if it clashes.
 4. Features to unlock: 2 or 3 existing features that are nice extras but not core (exports, themes, extra limits, early access, bigger uploads). Never suggest locking what the app is for, data the user already owns, or anything safety-related. Give file paths.
 5. Size of the job: files to touch (usually 3 to 4: the page with the button, a new /api/backd-access route, the .env file, each locked feature), the server language, and anything that would make it harder.
@@ -30,7 +30,7 @@ Your job: look at the app in this workspace and tell the developer, in a short r
 - Support button: where.
 - Unlock ideas: 2 or 3, each with its file.
 - Setup: files touched and anything unusual.
-- To go ahead: ask for their PUBLIC Solana wallet address and which feature to unlock (or none, just the Support button). Never ask for a private key or seed phrase.
+- To go ahead: ask for their PUBLIC Solana wallet address and which feature to unlock (or none, just the Support button). Never ask for a private key or seed phrase, and never create a wallet for them.
 
 If the developer asked you to add Backd, this look is step one of setup: once they answer, carry on (backd_register_app, or ${b}/setup). If they only asked about fit, stop after the report.
 

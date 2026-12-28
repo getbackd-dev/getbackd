@@ -12,7 +12,7 @@ const IMPORTED = 'imported_redis_db';
 export const BACKUP_KEEP_DAYS = 8;
 // Copied in backups and restores. Not copied: limit_hits (short-lived counters) and kept_secrets.
 export const BACKUP_TABLES = ['apps', 'pay_links', 'payments', 'supporters', 'rejected', 'codes', 'x402_pending', 'x402_lost',
-  'security_events', 'data_changes', 'meta'];
+  'security_events', 'data_changes', 'meta', 'newsletter', 'renew_reminders'];
 
 // ---------- the move from the old single document ----------
 const obj = x => (x && typeof x === 'object' ? x : null);

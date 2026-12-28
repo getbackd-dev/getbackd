@@ -94,6 +94,8 @@ Either way the money goes straight to the developer's wallet. This repository is
 | Engine | `src/`, `api/` | Payment links, matching each payment to an email (Solana Pay reference), the "active supporter?" check, email codes, x402 payments from AI agents |
 | Support widget | `src/widget/` | Drop-in web component: a floating **Support** button, a popup to name your price and pay from any Solana wallet, and an unlock button for supporter-only features |
 | Developer dashboard | `src/dashboard/`, served at `/dashboard` | Developers sign in with their wallet and see their apps and supporters |
+| Supporter pages | `src/portal/`, served at `/me` and `/support/<app id>` | Supporters sign in with an emailed code to see the apps they back and remove their data. The support page is a link anyone (or any AI assistant) can share, and the person approves the payment in their own wallet |
+| Renewal reminders | `src/renewal.mjs` | Only if a supporter ticks the box: one email the day before their 30 days end. Nothing is ever charged by itself |
 | Agent plug-in (MCP) | served at `/mcp`, local version in `mcp/` | Lets AI coding tools (Claude Code, Cursor, VS Code, Windsurf) add Backd to an app. See [mcp/README.md](mcp/README.md) |
 | Agent guides | `docs/` | The setup guide served at `/setup` and the full reference at `/llms-full.txt`, with your server's address filled in |
 | Sample app | `examples/` | A tiny app before and after adding Backd |

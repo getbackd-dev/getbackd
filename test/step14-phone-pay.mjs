@@ -177,7 +177,7 @@ else {
     await p3.waitForTimeout(700);
     shots && await p3.screenshot({ path: `${shots}/phone-${scheme}-4-done.png` });
     check(`${scheme}: back from approving: "Confirming payment", then "Thank you" once it lands on chain`,
-      /Confirming payment/.test(confirming) && /Thank you/.test(await w3.locator('h2').textContent().catch(() => '')));
+      /Confirming payment/.test(confirming) && /Thank you/.test(await w3.locator('#bk-title').textContent().catch(() => '')));
     const token = await w3.evaluate(el => el.unlockToken);
     const acc = await fetch(base + '/v1/access', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${app.apiKey}` }, body: JSON.stringify({ unlockToken: token }) }).then(r => r.json());
     check(`${scheme}: the payment is matched to the email: the developer's server sees an active supporter`, acc.active === true && acc.email === `phone-${scheme}@example.com`);

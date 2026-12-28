@@ -543,7 +543,7 @@ else {
     await ctx.route(/^https:\/\/api\.cdp\.coinbase\.com\/.*\/auth\/mfa(\?|$)/, r => r.fulfill({ json: {} }));
     await ctx.route(/^https:\/\/api\.cdp\.coinbase\.com\/.*\/solana\/sign\/transaction(\?|$)/, r => r.fulfill({ json: { signedTransaction: r.request().postDataJSON()?.transaction } }));
     await ctx.route(`${base}/v1/pay-covered`, r => { sentAt = Date.now(); return r.fulfill({ json: { ok: true } }); });
-    await ctx.route(`${base}/v1/pay-status`, r => sentAt && Date.now() - sentAt > 2500 ? r.fulfill({ json: { status: 'paid', email: 'sam@example.com', unlockToken: 'tok-unlock' } }) : r.continue());
+    await ctx.route(`${base}/v1/pay-status`, r => sentAt && Date.now() - sentAt > 2500 ? r.fulfill({ json: { status: 'paid', email: 'sam@example.com', unlockToken: 'tok-unlock', remind: { on: false, mailOn: '2027-01-24', endsOn: '2027-01-25' } } }) : r.continue());
     const f = await toCard(p);
     await f.locator('#bk >> #cphone:not([disabled])').waitFor({ timeout: 10000 });
     await f.locator('#bk >> #cphone').fill('0005550100');
@@ -560,12 +560,13 @@ else {
       const r4 = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(v => +v.toFixed(2)); };
       const loop = () => { const fr = sr.querySelector('.cframe'), wl = fr?.isConnected ? fr.contentDocument?.getElementById('bk')?.shadowRoot?.querySelector('.wl') : null;
         const a = fr?.getBoundingClientRect(), g = wl?.querySelector('svg')?.getBoundingClientRect(), cd = sr.querySelector('.cdone');
-        log.push({ step: w.s.step, card: r4(sr.querySelector('.card')), glass: g ? [a.left + g.left, a.top + g.top, g.width].map(v => +v.toFixed(2)) : null,
+        log.push({ t: performance.now(), step: w.s.step, card: r4(sr.querySelector('.card')), glass: g ? [a.left + g.left, a.top + g.top, g.width].map(v => +v.toFixed(2)) : null,
           lvl: wl ? +wl.style.getPropertyValue('--wl-level') : null, gtick: wl ? wl.classList.contains('done') : null, gfull: wl ? wl.classList.contains('full') : null,
           circle: cd ? r4(cd.querySelector('.wl svg')) : null, ctick: !!cd?.querySelector('.wl.done'), price: cd ? r4(cd.querySelector('.price b')) : null,
           fprice: fr?.isConnected ? (() => { const b = fr.contentDocument?.getElementById('bk')?.shadowRoot?.querySelector('.price b')?.getBoundingClientRect(); return b ? [a.left + b.left, a.top + b.top].map(v => +v.toFixed(2)) : null; })() : null,
           pop: !!sr.querySelector('.ok') });
-        if (log.length < 3000 && !(w.s.step === 'done' && log.filter(x => x.step === 'done').length > 90)) requestAnimationFrame(loop); };
+        if (w.s.step === 'done') w.__doneAt ??= performance.now();
+        if (log.length < 6000 && !(w.__doneAt && performance.now() - w.__doneAt > 2200)) requestAnimationFrame(loop); else window.__endDone = true; };
       requestAnimationFrame(loop);
     });
     await fund(SUP, 5_000_000n);
@@ -573,19 +574,25 @@ else {
     await f.locator('#bk >> [data-act="send"]:not([disabled])').waitFor({ timeout: 15000 }).catch(() => {});
     await f.locator('#bk >> [data-act="send"]').click().catch(() => {});
     await p.locator('backd-support >> h2:has-text("Thank you for your support")').waitFor({ timeout: 30000 }).catch(() => {});
-    await p.waitForFunction(() => window.__end.filter(x => x.step === 'done').length > 90, null, { timeout: 10000 }).catch(() => {});
+    await p.waitForFunction(() => window.__endDone, null, { timeout: 10000 }).catch(() => {});
     const end = await p.evaluate(() => window.__end);
-    const i = end.findIndex(x => x.step === 'done'), last = end[i - 1], first = end[i], after = end.slice(i);
+    const i = end.findIndex(x => x.step === 'done'), last = end[i - 1], first = end[i], after = end.slice(i), still = after.filter(x => x.t - first.t < 1000), grow = after.map(x => x.card[3]);
     const fullRun = end.slice(0, i).filter(x => x.gfull);
     const same = (a, b, n = a.length) => !!a && !!b && a.slice(0, n).every((v, k) => Math.abs(v - b[k]) < .5);
     check(`${dev} ${scheme}: the glass fills to completely white and stays plain (no check of its own) before the thank-you`,
       i > 0 && fullRun.length > 5 && fullRun.every(x => x.lvl === 1 && !x.gtick) && !end.slice(0, i).some(x => x.gtick), JSON.stringify({ i, full: fullRun.length }));
     check(`${dev} ${scheme}: the thank-you's circle is drawn exactly over the full glass (same place and size, to the half pixel), with the price where it was`,
       same(first?.circle, last?.glass, 2) && Math.abs((first?.circle?.[2] ?? 0) - (last?.glass?.[2] ?? 0)) < .5 && same(first?.price, last?.fprice, 2), JSON.stringify({ glass: last?.glass, circle: first?.circle, fprice: last?.fprice, price: first?.price }));
-    check(`${dev} ${scheme}: from then on the circle and the card never move or change size, the check draws in on it, and no other (popping) circle shows`,
-      after.length > 60 && after.every(x => same(x.circle, first.circle) && same(x.card, last.card)) && after.at(-1).ctick && !after.some(x => x.pop),
-      JSON.stringify({ frames: after.length, card: [last?.card, after.at(-1)?.card], circle: after.at(-1)?.circle }));
+    check(`${dev} ${scheme}: from then on the circle and the card stand still while the check draws in on it, and no other (popping) circle shows`,
+      still.length > 30 && still.every(x => same(x.circle, first.circle) && same(x.card, last.card)) && after.at(-1).ctick && !after.some(x => x.pop),
+      JSON.stringify({ frames: still.length, card: [last?.card, still.at(-1)?.card], circle: still.at(-1)?.circle }));
+    const steps = grow.slice(1).map((v, k) => v - grow[k]);
+    check(`${dev} ${scheme}: then the card makes room for the reminder box in one smooth ease (only ever growing, no jump), its bottom edge staying put`,
+      grow.at(-1) - grow[0] > 20 && steps.every(v => v > -.5 && v < 16) && after.every(x => Math.abs(x.card[1] + x.card[3] - last.card[1] - last.card[3]) < .6) && await p.locator('.remind input').isVisible().catch(() => true),
+      JSON.stringify({ grew: +(grow.at(-1) - grow[0]).toFixed(1), biggest: Math.max(...steps).toFixed(1) }));
     await shot(p, `${dev}-${scheme}-end-thank-you`);
+    const lines = await p.evaluate(() => { const r = document.querySelector('backd-support').shadowRoot; return [r.querySelector('#bk-rt'), ...r.querySelectorAll('.rs span')].map(e => { const g = document.createRange(); g.selectNodeContents(e); return g.getClientRects().length; }); });
+    check(`${dev} ${scheme}: each line of the reminder box fits on one line`, lines.length === 3 && lines.every(x => x === 1), lines.join());
     await p.context().close();
   }
   log(`  Coinbase browser calls seen: ${[...new Set(cdpSeen)].join(', ') || 'none'}`);

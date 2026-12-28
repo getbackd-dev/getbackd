@@ -97,14 +97,14 @@
   ],
   "functions": {
     "api/index.mjs": {
-      "includeFiles": "{src/widget/*.mjs,src/card/*.html,src/card/*.js,src/data/*.json,src/dashboard/*,examples/demo.html,docs/*.md}",
+      "includeFiles": "{src/widget/*.mjs,src/card/*.html,src/card/*.js,src/data/*.json,src/dashboard/*,src/portal/*,examples/demo.html,docs/*.md}",
       "maxDuration": 30
     }
   },
   "crons": [
     {
       "path": "/api/cron",
-      "schedule": "0 6 * * *"
+      "schedule": "0 14 * * *"
     }
   ]
 }

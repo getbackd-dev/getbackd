@@ -32,6 +32,7 @@ import { developerByApiKey, developerByAppId, AccessError, minOf } from './acces
 import { overLimit, peekLimit, securityEvent, toolCall } from './store.mjs';
 import { NETWORK } from './solana.mjs';
 import { agentSupport, overX402Limit } from './x402.mjs';
+import { supportPageUrl, linkAmount } from './supportpage.mjs';
 import { SITE_URL, KNOWN_HOSTS } from '../site.config.mjs';
 import { fitCheckPlaybook } from '../mcp/fit-check.mjs';
 import { budgetFor } from './callers.mjs';
@@ -50,7 +51,7 @@ const allowedOrigins = () => [process.env.BACKD_PUBLIC_URL || SITE_URL, ...KNOWN
 const INSTRUCTIONS = `Backd adds a floating "Support" button to a web app. Supporters name their price in USDC on Solana; the money goes straight from their wallet to the developer's wallet (Backd never holds funds or keys). Anyone who paid in the last 30 days has Supporter access, which the app can use to unlock features.
 Setup order: 0) backd_fit_check: follow it to read the app locally (change nothing) and show the developer a short look: fit, where the Support button goes, what to unlock, setup size. Ask for their wallet address in the same message. 1) backd_register_app with the developer's PUBLIC Solana wallet address (ask them for it; never ask for a seed phrase or private key) -> app id + secret API key. Write the API key only into the server's .env as BACKD_API_KEY (git-ignored), never into browser code, git, or a web address. 2) backd_get_widget_code and paste it into the app. 3) backd_get_server_code and add the /api/backd-access route. 4) backd_verify_setup, then run the local checks it returns.
 backd_check_supporter and backd_set_minimum act on an existing app: they need the app's API key in this connection's settings (header "Authorization: Bearer sk_..." or "X-API-Key: sk_..."), never in a tool argument.
-Supporting an app as a person's agent: backd_support_app pays a Backd-enabled app in USDC through x402 (the agent's own wallet pays the developer directly). Only do it when the person asked, confirm the app and amount with them first, and remember payments are final.
+Supporting an app as a person's agent: backd_support_app pays a Backd-enabled app in USDC through x402 (the agent's own wallet pays the developer directly). Only do it when the person asked, confirm the app and amount with them first, and remember payments are final. No wallet of your own? The tool's answer has a link for the person: they approve the payment in their own wallet.
 Wording for anything user-facing: say "Support", "Supporter access", "name your price". Never "donation" or "tip". Currently ${NETWORK.name} only.`;
 
 const text = obj => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2) }] });
@@ -182,7 +183,7 @@ export function buildServer({ dev = null, ip = 'unknown' } = {}) {
   // _meta["x402/payment"]. Uses the same door as GET /api/x402/support.
   server.registerTool('backd_support_app', {
     title: 'Support an app (pay with x402)',
-    description: 'For an AI agent acting for a person: support a Backd-enabled app with the amount the person names, paid in USDC on Solana straight from the agent\'s wallet to the developer\'s wallet. The person\'s email then has Supporter access in that app for 30 days. Only call this when the person asked you to support the app, and confirm the app and amount with them first: payments are final, there are no refunds. The first call answers "payment required" (x402); an x402-capable client pays it and calls again with the payment in _meta["x402/payment"]. Without an x402 client, use the HTTP address in the answer.',
+    description: 'For an AI agent acting for a person: support a Backd-enabled app with the amount the person names, paid in USDC on Solana straight from the agent\'s wallet to the developer\'s wallet. The person\'s email then has Supporter access in that app for 30 days. Only call this when the person asked you to support the app, and confirm the app and amount with them first: payments are final, there are no refunds. The first call answers "payment required" (x402); an x402-capable client pays it and calls again with the payment in _meta["x402/payment"]. Most assistants have no x402 wallet: then give the person the approval link from the first answer. They check the app and amount there and approve in their own wallet; never say it is paid until they tell you.',
     inputSchema: z.object({
       app_id: z.string().regex(/^app_[a-f0-9]{16}$/, 'app_id looks like app_ followed by 16 characters').describe('The app\'s public Backd app id (app_...), from its page or docs'),
       email: z.string().email().max(254).describe('The email of the person supporting. It gets Supporter access in the app.'),
@@ -201,7 +202,9 @@ export function buildServer({ dev = null, ip = 'unknown' } = {}) {
       const out = await agentSupport({ app: app_id, email, amount: amt }, payment, { resourceUrl, ip });
       if (out.status === 402) return { isError: true, structuredContent: out.paymentRequired,
         content: [{ type: 'text', text: JSON.stringify(out.paymentRequired) },
-          { type: 'text', text: `Payment required: ${amt} USDC on ${NETWORK.name} to the developer's wallet (x402). Ask the person to confirm before paying; payments are final. Pay with an x402 client, here or at ${base}/api/x402/support?app=${app_id}&email=<email>&amount=${amt}` }] };
+          { type: 'text', text: `Payment required: ${amt} USDC on ${NETWORK.name} to the developer's wallet. Payments are final, so the person decides.
+If you have no x402 wallet (most assistants don't): give the person this link and stop there. They check it and approve in their own wallet: ${supportPageUrl(base, app_id, linkAmount(amt))}
+If you have one: ask the person to confirm, then pay with your x402 client, here or at ${base}/api/x402/support?app=${app_id}&email=<email>&amount=${amt}` }] };
       return { structuredContent: out.body, content: [{ type: 'text', text: JSON.stringify(out.body, null, 2) }], _meta: { 'x402/payment-response': out.settle } };
     } catch (e) {
       if (e instanceof BackdError || e instanceof AccessError) return fail(e.message);

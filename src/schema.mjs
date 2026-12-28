@@ -2,7 +2,7 @@
 // Times are milliseconds since 1970 (bigint), money is micro-USDC (bigint, 1 USDC = 1,000,000):
 // whole numbers, so amounts never pick up rounding errors.
 export const TABLES = ['apps', 'pay_links', 'payments', 'supporters', 'rejected', 'codes', 'limit_hits',
-  'x402_pending', 'x402_lost', 'security_events', 'tool_calls', 'data_changes', 'meta', 'kept_secrets', 'card_unsent'];
+  'x402_pending', 'x402_lost', 'security_events', 'tool_calls', 'data_changes', 'meta', 'kept_secrets', 'card_unsent', 'newsletter', 'renew_reminders'];
 
 export const SCHEMA = `
 select pg_advisory_xact_lock(727001);
@@ -41,6 +41,8 @@ create table if not exists pay_links (
   claim_hash text,
   signature text
 );
+-- renew: started from an emailed renewal link (src/renewal.mjs): whoever holds that link is never told the full email
+alter table pay_links add column if not exists renew boolean not null default false;
 create index if not exists pay_links_status on pay_links (status, created_at);
 create index if not exists pay_links_email on pay_links (email);
 create index if not exists pay_links_app on pay_links (app, status);
@@ -129,6 +131,35 @@ create table if not exists card_unsent (
 create index if not exists card_unsent_wallet on card_unsent (wallet);
 create index if not exists card_unsent_email on card_unsent (email);
 create index if not exists card_unsent_reference on card_unsent (reference);
+
+-- Backd's free newsletter list (src/newsletter.mjs). Double opt-in: 'pending' until the person clicks the
+-- emailed link (deleted after 2 days if they never do), then 'confirmed' with the time (proof of consent).
+-- Unsubscribing deletes the row. Only the hash of the confirmation link is kept.
+create table if not exists newsletter (
+  email text primary key,
+  status text not null check (status in ('pending', 'confirmed')),
+  via text not null check (via in ('site', 'agent')),
+  asked_at bigint not null,
+  confirmed_at bigint,
+  confirm_hash text unique,
+  unsub_id text not null unique
+);
+
+-- "Email me when it's time to renew" (src/renewal.mjs): asked for on the thank-you screen or on /me. link_id is in the
+-- emailed links in place of the email; sent_for = the end date the last reminder was about (one email per 30 days).
+-- Deleted 60 days after access ends or after it is turned off.
+create table if not exists renew_reminders (
+  app text not null,
+  email text not null,
+  link_id text not null unique,
+  is_on boolean not null,
+  changed_at bigint not null,
+  browser_hash text,
+  sent_for bigint,
+  sent_at bigint,
+  primary key (app, email)
+);
+create index if not exists renew_reminders_email on renew_reminders (email);
 
 -- Security events: wrong keys, rate-limit hits, bad sign-ins. No emails, codes, keys or raw IPs.
 create table if not exists security_events (seq bigserial primary key, at bigint not null, kind text not null, source text, detail text);

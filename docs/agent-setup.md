@@ -6,14 +6,14 @@ Do the work yourself. Only ask the user for what you can't know.
 
 ## 1. Look at the app, then ask once
 
-Before changing anything, read the app's code and check it fits: a web app with a server or serverless functions that can keep a secret key. Native mobile, desktop-only or CLI apps, and apps that need card payments, are not a fit: say so and stop.
+Before changing anything, read the app's code and check it fits: a web app with a server or serverless functions that can keep a secret key. Native mobile, desktop-only or CLI apps, and apps that need card payments, are not a fit: say so and stop. A static site with no server (GitHub Pages, for example) can show the Support button but can't lock anything: offer the button alone, or a small serverless function first if they want something locked.
 
 Then send the user one short message (about 5 lines) and wait for their answer:
 - **Fit:** good fit / fits with changes, in one sentence.
 - **Support button:** where it goes (bottom-left if something already sits bottom-right).
 - **Unlock ideas:** 2 or 3 existing extras that could be supporter-only (exports, themes, higher limits), never the app's core or the user's own data.
 - **Setup:** files you'll touch (usually 3 to 4) and what's unusual, if anything.
-- **To go ahead:** their PUBLIC Solana wallet address (where USDC arrives) and which feature to unlock, or none for just the Support button. Never ask for a private key or seed phrase.
+- **To go ahead:** their PUBLIC Solana wallet address (where USDC arrives) and which feature to unlock, or none for just the Support button. Never ask for a private key or seed phrase. No wallet yet? They make one themselves in a wallet app such as Phantom or Solflare and paste its public address; never create a wallet for them, because you would see its secret. An address that starts with `0x` is Ethereum, not Solana: ask for the Solana one.
 
 If they already gave the wallet address and feature, their message is the go-ahead: put the same short look (Terms line included) in your reply and carry on without waiting. If they only asked whether Backd fits, stop after the look.
 
@@ -44,6 +44,8 @@ Before `</body>` of the main HTML page (for Vite React/Vue/Svelte that's `index.
 
 To put the button bottom-left, add `position="bottom-left"`. Other options (name, theme, amounts): https://your-backd.example.com/llms-full.txt, section "Widget options".
 
+If the app sends a Content-Security-Policy (Helmet does by default), add `https://your-backd.example.com` to `script-src`, `connect-src`, `img-src` and `frame-src`, and allow `'unsafe-inline'` in `style-src` (styles only). Otherwise the button never appears.
+
 ## 5. Add the server check
 
 If nothing is locked (the user wants just the Support button), skip steps 5 and 6: the page needs no server route yet, and the key simply waits in `.env` for later.
@@ -61,9 +63,13 @@ Return `active: true` only when the response is OK and its `active` is exactly `
 
 ## 6. Turn features on for supporters
 
+Only lock a feature whose server check from step 5 exists and answers. Without it the feature stays locked for everyone, people who paid included.
+
 In the page, send the token to `/api/backd-access` when the widget loads (`document.querySelector('backd-support').unlockToken`, after `customElements.whenDefined('backd-support')`) and when the `backd:unlocked` event fires (`event.detail.unlockToken`). Enable the supporter-only feature only when the server says active. While it's locked, disable or hide it and show `<backd-unlock>Unlock <feature></backd-unlock>` next to it (that element is itself a button that opens the Support popup, so don't put another button inside it); hide the `<backd-unlock>` (`hidden`) once active.
 
 The page is only the look. Also guard the feature's own server route (the export, the theme save, the limit): it must check the token with Backd itself and refuse (for example 402) when not active, or anyone can call it directly. Have the page send the token with the request, for example in an `X-Backd-Unlock-Token` header. If the feature is a plain link or `location.href` download, switch it to `fetch()` with that header and save the response as a file.
+
+**If the app has its own sign-in,** the unlock belongs to the browser, not the account: the next person on that browser would have it, and the supporter wouldn't on their phone. So when Backd says active for a signed-in user, save the answer's `email` and `activeUntil` on their account, and count the account as a supporter until then. Link each supporter email to one account only. Put the account's email in the button's `email` attribute so the box is filled in.
 
 ## 7. Check it works
 
@@ -72,7 +78,9 @@ The page is only the look. Also guard the feature's own server route (the export
 
 ## 8. Tell the user
 
-Say in plain words what you added and where, that the key is in `.env` (git-ignored), that a deployed app also needs `BACKD_API_KEY` in its host's environment settings (name the host if you know it), and that it runs on Solana's test network with test USDC for now. In the app's UI, say "Support", "Supporter access" and "name your price".
+Say in plain words what you added and where, that the key is in `.env` (git-ignored), that a deployed app also needs `BACKD_API_KEY` in its host's environment settings (name the host if you know it), and that it runs on Solana's test network with test USDC for now (so if the app is live, suggest trying the lock on a local or preview copy first: visitors can't buy their way past it with real money yet). In the app's UI, say "Support", "Supporter access" and "name your price".
+
+Tell them how to try a payment, because you can't: use a second wallet or account (the one that receives can't support its own app), switch it to devnet (Phantom: Settings, Developer Settings, Testnet Mode, Solana Devnet), get free test USDC at https://faucet.circle.com (choose Solana Devnet), then press Support and pay. The locked feature should turn on within seconds.
 
 
 Also tell them: supporters' AI agents can pay too, with no extra setup, through the app's x402 door `https://your-backd.example.com/api/x402/support?app=<appId>` (it can go in the app's docs or llms.txt).

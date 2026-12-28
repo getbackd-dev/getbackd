@@ -1,5 +1,9 @@
 /* Backd dashboard. Same tokens as the public site: Geist, zinc greys,
    high-contrast ink, rainbow only on the sign-in button. One idea per screen, lots of space. */
+/* Geist and Geist Mono (Vercel, SIL Open Font License: website/geist-font-licence.txt), served by Backd itself, so no
+   page load sends visitors' IP addresses to a font service (no Google Fonts). */
+@font-face { font-family: "Geist"; src: url("/dashboard/geist.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("/dashboard/geist-mono.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
 :root {
   /* Dark only, like the public site. */
   color-scheme: dark;

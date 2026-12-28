@@ -14,6 +14,11 @@
 //   card-glow   static (default) | rotate | pulse | breathe | colorShift | flowHorizontal | none
 //   position    bottom-right (default) | bottom-left
 //   email       optional. Fills in the email box (the visitor can still change it).
+//   amount      optional. Starts on this amount in USDC (the visitor can still change it).
+//   page        for Backd's own support page (src/supportpage.mjs): the popup is part of the page, always open,
+//               with no launcher button.
+//   renew, for-email   for Backd's own renewal page (src/renewal.mjs): starts straight on paying `amount` for the
+//               supporter behind that emailed link; for-email is their email, masked, only to show.
 //   CSS vars    --backd-accent / --backd-accent-text set the plain buttons inside the popup
 //               (default: neutral black on light, white on dark). Rainbow stays on the
 //               launcher Support button and <backd-unlock> only; the popup keeps its glow.
@@ -44,6 +49,17 @@ const STEP_ORDER = ["amount", "pay", "card", "done", "unlock-email", "unlock-cod
 const POLL_FOR_MS = 30 * 60e3; // a payment link lives 30 minutes
 const storeKey = (appId) => `backd:${appId}`;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// What someone typed as an amount, read the way they meant it. A comma is a decimal point in much of the world (and the
+// only one some phone keyboards show): "5,50" is 5.50, never 550. "1,000" is a thousand. At most cents. "" if unclear.
+export const typedAmount = (raw) => {
+  let v = String(raw ?? "").replace(/[^0-9.,]/g, "");
+  if (/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(v)) v = v.replace(/,/g, "");
+  else if (/^\d{1,3}(\.\d{3})+,\d*$/.test(v)) v = v.replace(/\./g, "").replace(",", ".");
+  else if (/^\d*,\d*$/.test(v)) v = v.replace(",", ".");
+  const m = /^(\d*)(?:\.(\d*))?$/.exec(v);
+  return m && (m[1] || m[2]) ? `${m[1] || "0"}${m[2] ? `.${m[2].slice(0, 2)}` : ""}` : "";
+};
+const cleanEmail = (raw) => String(raw ?? "").trim().replace(/[,;.]+$/, ""); // a stray comma or full stop after a pasted address
 const money = (v) => { const n = Number(v); return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0$/, ""); };
 
 const sheet = (css) => { const s = document.createElement("style"); s.textContent = css; return s; };
@@ -92,7 +108,10 @@ const ICONS = Object.fromEntries(WALLET_APPS.map(([, , icon, id]) => [id, icon])
 const STEP_PARAM = "backd_wallet";
 const ANSWER_PARAMS = ["errorCode", "errorMessage", "nonce", "data", "phantom_encryption_public_key", "solflare_encryption_public_key"];
 const WALLET_KEY = "backd:wallet";     // the remembered wallet on this browser (sealed on Backd's side, key here)
-const payKey = (appId) => `backd:${appId}:pay`; // the payment in progress, so a reload or a new tab carries on
+const payKey = (appId, renew) => `backd:${appId}:${renew ? `renew:${renew}` : "pay"}`; // the payment in progress, so a reload or a new tab carries on
+// "Email me when it's time to renew": a random key this browser keeps once it ticks the box, so only it is shown the box already ticked.
+const remindKey = (appId) => `backd:${appId}:remind`;
+const sayDay = (day) => new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
 const LINK_FRESH_MS = 45e3;            // a payment link to sign carries a blockhash the network takes for about a minute
 const ls = { get: (k) => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch { return null; } },
   set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
@@ -115,6 +134,7 @@ const BUSY_HOLD_MS = 1200, BUSY_ERR_MS = 500;
 const holdFrom = (t0, ms) => { const w = t0 + ms - Date.now(); return w > 0 ? new Promise(r => setTimeout(r, w)) : null; };
 // After a card payment is confirmed, the card screen's glass fills to the top and a check draws in before the
 // thank-you; it says "filled" when it has. If it doesn't answer, the thank-you comes anyway after this long.
+const REMIND_AFTER_MS = 1100; // after a card payment: the thank-you stands still this long before the reminder box comes in
 const CARD_FILL_MAX_MS = 5500; // the rise to the top, plus the full glass with its check held in view (frame-src FULL_HOLD_MS)
 const cardTest = () => { try { if (/(?:^#|&)backd-card-(?:test|rehearsal)(?:&|$)/.test(location.hash)) { sessionStorage.setItem(CARD_TEST, "1"); cardRehearsal(); } return sessionStorage.getItem(CARD_TEST) === "1"; } catch { return false; } };
 // #backd-card-rehearsal: test money, Backd's demo app only (the server refuses it anywhere else). The card
@@ -199,6 +219,18 @@ class BackdSupport extends HTMLElement {
     views.insertAdjacentHTML("beforeend", html);
     const step = views.lastElementChild, wl = step.querySelector(".wl");
     step.classList.add("taking");
+    // The reminder box needs room the card screen didn't have. The circle fills, takes its check and is seen, all standing
+    // still; only then does the card make room for the box, in one ease (never at the same moment as the circle).
+    const box = reduce ? null : step.querySelector(".remind"), room = box?.offsetHeight;
+    if (box) {
+      box.hidden = true;
+      setTimeout(() => {
+        if (!box.isConnected) return;
+        box.hidden = false;
+        box.animate([{ minHeight: 0, height: 0, paddingTop: 0, paddingBottom: 0, marginTop: "-12px", opacity: 0, overflow: "hidden" }, { opacity: 0, overflow: "hidden", offset: .35 },
+          { minHeight: 0, height: `${room}px`, paddingTop: "10px", paddingBottom: "10px", marginTop: 0, opacity: 1, overflow: "hidden" }], { duration: 460, easing: "cubic-bezier(.4,0,.2,1)" });
+      }, REMIND_AFTER_MS);
+    }
     step.style.minHeight = `${oldH}px`;
     wl.style.setProperty("--wl-size", `${glass.size}px`);
     // built to sit where the card screen's glass is (same layout as the wave screen); any leftover difference (fonts) is
@@ -255,11 +287,17 @@ class BackdSupport extends HTMLElement {
     this.applyTheme(); this.applyGlow();
     this.s.amount = this.presets[1] ?? this.presets[0];
     try { this.s.email = JSON.parse(localStorage.getItem(storeKey(this.appId)) || "{}").email || ""; } catch {}
+    const asked = this.getAttribute("amount"); // a link that says how much
+    if (asked && Number(asked) > 0) { if (this.presets.includes(Number(asked))) this.s.amount = Number(asked); else this.s.custom = asked; }
+    if (this.inPage) this.s.open = true;
     if (EMAIL_RE.test(this.getAttribute("email") ?? "")) this.s.email = this.getAttribute("email"); // a page that knows the email (Backd's supporter page)
+    // a renewal is drawn on the pay step from the first frame (startPayment below), never on the amounts first
+    if (this.renewLink && this.amountChosen) Object.assign(this.s, { step: "pay", waitFor: ls.get(this.payKey)?.amount ?? this.amountChosen });
     this.render();
     this.loadAppInfo();
+    const handed = location.hash.includes(HANDOFF);
     this.takeHandoff();
-    if (!this.takeWalletReturn()) this.resumePay();
+    if (!this.takeWalletReturn() && !this.resumePay() && !handed && this.renewLink && this.amountChosen) this.startPayment();
     this.onVisible ??= () => { if (document.visibilityState !== "visible" || !this.s.pay || this.s.pay.handoff) return;
       this.poll(0); if (this.s.pay.token && Date.now() - (this.s.pay.linkAt || 0) > LINK_FRESH_MS) this.refreshSignLink(); };
     document.addEventListener("visibilitychange", this.onVisible);
@@ -267,16 +305,17 @@ class BackdSupport extends HTMLElement {
   // A payment this browser started and hasn't seen land yet (the page was reloaded, or this is a new tab):
   // keep watching it quietly; if it lands, the popup opens on "Thank you".
   resumePay() {
-    const pay = ls.get(payKey(this.appId));
-    if (!pay?.reference || !pay.claim || Date.now() - pay.startedAt > POLL_FOR_MS) return ls.set(payKey(this.appId), null);
-    if (this.s.pay) return;
+    const pay = ls.get(this.payKey);
+    if (!pay?.reference || !pay.claim || Date.now() - pay.startedAt > POLL_FOR_MS) { ls.set(this.payKey, null); return false; }
+    if (this.s.pay) return true;
     Object.assign(this.s, { pay, step: "pay", sent: false });
     this.poll(0);
     // A resumed payment offers Pay by Card too, exactly as when it was started (it was left out before:
     // after a reload, or supporting a second time, the popup came back with wallets only).
     this.checkCard().then(() => { if (this.s.pay === pay) this.render(); });
+    return true;
   }
-  savePay() { const p = this.s.pay; if (p && !p.handoff) ls.set(payKey(this.appId), p); }
+  savePay() { const p = this.s.pay; if (p && !p.handoff) ls.set(this.payKey, p); }
   // Back from the wallet app (Phantom, Solflare), on the page the supporter was on: carry on with the payment.
   takeWalletReturn() {
     const q = new URLSearchParams(location.search), step = q.get(STEP_PARAM);
@@ -286,7 +325,7 @@ class BackdSupport extends HTMLElement {
     q.delete(STEP_PARAM);
     const rest = q.toString();
     history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash);
-    const pay = ls.get(payKey(this.appId));
+    const pay = ls.get(this.payKey);
     if (!pay?.token || Date.now() - pay.startedAt > POLL_FOR_MS) {
       this.set({ open: true, step: "amount", error: "This payment was started in another browser or took too long. Start again here" });
       return true;
@@ -364,7 +403,7 @@ class BackdSupport extends HTMLElement {
       this.set({ open: true, step: "pay", sent: false, pay: { reference: m[1], amount: info.amount, handoff: true } });
     } catch (err) { this.set({ open: true, step: "amount", error: err.message }); }
   }
-  disconnectedCallback() { clearTimeout(this.pollTimer); clearTimeout(this.freshTimer); instances.delete(this); window.removeEventListener("resize", this.onResize);
+  disconnectedCallback() { clearTimeout(this.pollTimer); clearTimeout(this.earlierTimer); clearTimeout(this.freshTimer); instances.delete(this); window.removeEventListener("resize", this.onResize);
     document.removeEventListener("visibilitychange", this.onVisible); window.removeEventListener("message", this.onCardMessage); }
   attributeChangedCallback(name) {
     if (!this.isConnected) return;
@@ -373,6 +412,9 @@ class BackdSupport extends HTMLElement {
     this.render();
   }
 
+  get renewLink() { return this.getAttribute("renew") || ""; }
+  get payKey() { return payKey(this.appId, this.renewLink); }
+  get inPage() { return this.hasAttribute("page"); }
   get appId() { return this.getAttribute("app-id") || ""; }
   get api() { return (this.getAttribute("api") || SCRIPT_ORIGIN).replace(/\/$/, ""); }
   get presets() {
@@ -384,7 +426,7 @@ class BackdSupport extends HTMLElement {
   get unlockToken() {
     try { return JSON.parse(localStorage.getItem(storeKey(this.appId)) || "{}").unlockToken || null; } catch { return null; }
   }
-  get amountChosen() { return this.s.custom.trim() || (this.s.otherOn || this.s.amount == null ? "" : String(this.s.amount)); }
+  get amountChosen() { return this.s.custom.trim() ? typedAmount(this.s.custom) : (this.s.otherOn || this.s.amount == null ? "" : String(this.s.amount)); }
 
   applyTheme() {
     const t = this.getAttribute("theme");
@@ -399,6 +441,7 @@ class BackdSupport extends HTMLElement {
   }
   openUnlock() { this.set({ open: true, step: "unlock-email", error: "", code: "" }); this.focusFirst(); }
   close() {
+    if (this.inPage) return; // there is nothing behind it to go back to
     // A card payment is paid but not sent on yet: ask once. (The card screen keeps sending while this page
     // stays open, even with the popup closed; it can't once the page is left.)
     if (this.s.open && this.s.step === "card" && this.s.cardBusy && !this.s.leaveAsked) {
@@ -415,8 +458,8 @@ class BackdSupport extends HTMLElement {
   // the picked amount first (no phone keyboard pops up), else the first field or button
   focusFirst() { requestAnimationFrame(() => this.shadowRoot.querySelector('.seg button[aria-pressed="true"], .card input.solo, .card .bk-btn')?.focus({ preventScroll: true })); }
 
-  async call(path, body) {
-    const r = await fetch(this.api + path, { method: "POST", headers: { "Content-Type": "application/json" },
+  async call(path, body, opts = {}) {
+    const r = await fetch(this.api + path, { ...opts, method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ appId: this.appId, ...body }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(new Error(j.message || "Something went wrong. Try again"), { code: j.error });
@@ -442,7 +485,7 @@ class BackdSupport extends HTMLElement {
       this.pickOther(false);
     }
     else if (act === "to-unlock") this.openUnlock();
-    else if (act === "to-amount") { clearTimeout(this.pollTimer); this.s.card = false; clearTimeout(this.freshTimer); ls.set(payKey(this.appId), null); this.set({ step: "amount", pay: null, sent: false, error: "" }); this.focusFirst(); }
+    else if (act === "to-amount") { clearTimeout(this.pollTimer); this.watchEarlier(this.s.pay); this.s.card = false; clearTimeout(this.freshTimer); ls.set(this.payKey, null); this.set({ step: "amount", pay: null, sent: false, error: "" }); this.focusFirst(); }
     else if (act === "resend") this.sendCode(true);
     else if (act === "done") this.close();
     else if (act === "pay-wallet") this.payWithWallet();
@@ -454,7 +497,8 @@ class BackdSupport extends HTMLElement {
   }
   onInput(e) {
     const n = e.target.name;
-    if (n === "custom") { const v = e.target.value.replace(/[^0-9.]/g, "").slice(0, 8); if (v !== e.target.value) e.target.value = v; this.s.custom = v; this.pickOther(true); }
+    if (n === "remind") return this.setRemind(e.target.checked);
+    if (n === "custom") { const v = e.target.value.replace(/[^0-9.,]/g, "").slice(0, 9); if (v !== e.target.value) e.target.value = v; this.s.custom = v; this.pickOther(true); }
     if (n === "email") this.s.email = e.target.value;
     if (n === "code") { const v = e.target.value.replace(/\D/g, "").slice(0, 6); if (v !== e.target.value) e.target.value = v; this.s.code = v; }
   }
@@ -488,22 +532,24 @@ class BackdSupport extends HTMLElement {
   }
 
   async startPayment() {
-    const email = this.s.email.trim(), amount = this.amountChosen;
+    const email = this.s.email = cleanEmail(this.s.email), amount = this.amountChosen;
     if (!amount || !(Number(amount) > 0)) return this.fail("Pick an amount", ".seg");
     if (this.s.minAmount && Number(amount) < this.s.minAmount) return this.fail(`The minimum is $${money(this.s.minAmount)}`, ".seg");
-    if (!EMAIL_RE.test(email)) return this.fail("Enter your email so you can unlock Supporter access", "#bk-email");
-    this.set({ busy: true, error: "" });
+    if (!this.renewLink && !EMAIL_RE.test(email)) return this.fail("Enter your email so you can unlock Supporter access", "#bk-email");
+    // a renewal opens on the pay step itself, its wallets waiting for the link; Change amount and back is the usual busy button
+    this.set({ busy: true, error: "", ...(this.renewLink && !this.started ? { step: "pay", waitFor: amount } : {}) });
+    this.started = true;
     const t0 = Date.now();
     try {
-      const got = await this.call("/v1/pay-link", { email, amount });
+      const got = this.renewLink ? await this.call("/v1/renew-link", { link: this.renewLink, amount }) : await this.call("/v1/pay-link", { email, amount });
       const pay = { reference: got.reference, claim: got.claim, amount: got.amount, url: got.url, qrSvg: got.qrSvg, startedAt: Date.now() };
       this.s.pay = pay; this.savePay();
       if (isPhone() && !browserWallet()) await this.phoneStart(pay);
       await this.checkCard();
       await holdFrom(t0, BUSY_HOLD_MS);
-      this.set({ busy: false, step: "pay", sent: false, showQr: false });
+      this.set({ busy: false, step: "pay", sent: false, showQr: false, waitFor: null });
       this.poll();
-    } catch (err) { await holdFrom(t0, BUSY_ERR_MS); this.set({ busy: false, error: err.message }); }
+    } catch (err) { await holdFrom(t0, BUSY_ERR_MS); this.set({ busy: false, error: err.message, ...(this.s.waitFor ? { step: "amount", waitFor: null } : {}) }); }
   }
   // Asks Backd once whether Pay by Card can be offered here (switched on, US visitor or tester); the
   // browser must also have Apple Pay. Any failure: no card option, the popup is as it always was.
@@ -532,8 +578,9 @@ class BackdSupport extends HTMLElement {
     this.pollTimer = setTimeout(async () => {
       if (this.s.pay !== pay) return;
       try {
-        const st = await this.call("/v1/pay-status", { reference: pay.reference, claim: pay.claim });
+        const st = await this.call("/v1/pay-status", { reference: pay.reference, claim: pay.claim, remindKey: ls.get(remindKey(this.appId)) });
         if (st.status === "paid") {
+          const remind = st.remind && { ...st.remind, reference: pay.reference, claim: pay.claim };
           // After a card payment, "Confirming payment" stays up a moment (no flash), then the card screen is told
           // it's confirmed: its glass fills to the top and the check draws in, and then the thank-you.
           if (this.s.step === "card" && this.s.sentAt) {
@@ -544,7 +591,7 @@ class BackdSupport extends HTMLElement {
               // place known, render() lays the thank-you over the card screen so that circle never moves (takeOverGlass)
               const amount = this.s.pay?.amount; this.cardGlass = null;
               let done = false; const go = () => { if (done) return; done = true; this.cardFilled = null; clearTimeout(cap);
-                this.unlocked(st.email, st.unlockToken, "done", { amount, glass: this.cardGlass }); };
+                this.unlocked(st.email, st.unlockToken, "done", remind, { amount, glass: this.cardGlass }); };
               const cap = setTimeout(go, CARD_FILL_MAX_MS);
               this.cardFilled = go;
               try { f?.contentWindow?.postMessage({ backd: "card-paid" }, new URL(this.api).origin); } catch { go(); }
@@ -552,12 +599,33 @@ class BackdSupport extends HTMLElement {
             }, hold);
             return;
           }
-          return this.unlocked(st.email, st.unlockToken, "done");
+          return this.unlocked(st.email, st.unlockToken, "done", remind);
         }
-        if (st.status === "expired") { ls.set(payKey(this.appId), null); return this.set({ step: "amount", pay: null, open: true, error: "That payment link expired. Try again" }); }
+        if (st.status === "expired") { ls.set(this.payKey, null); return this.set({ step: "amount", pay: null, open: true, error: "That payment link expired. Already paid? Tap \u201cAlready a supporter?\u201d" }); }
       } catch {}
       this.poll();
     }, wait);
+  }
+  // "Change amount" after the first code was already scanned: that payment can still land, so the last two links are
+  // watched too, more slowly. Without this the page waits for the new one forever while the person has paid.
+  watchEarlier(pay) {
+    if (pay?.claim) this.earlier = [...(this.earlier ?? []), pay].slice(-2);
+    clearTimeout(this.earlierTimer);
+    this.earlier = (this.earlier ?? []).filter((p) => Date.now() - p.startedAt < POLL_FOR_MS);
+    if (!this.earlier.length) return;
+    this.earlierTimer = setTimeout(async () => {
+      const free = () => this.isConnected && this.s.step !== "card" && !this.s.busy; // never cut into a payment being approved
+      for (const p of [...this.earlier]) {
+        if (!free()) break;
+        try {
+          const st = await this.call("/v1/pay-status", { reference: p.reference, claim: p.claim, remindKey: ls.get(remindKey(this.appId)) });
+          if (!free() || !this.earlier.includes(p)) break;
+          if (st.status === "paid") return this.unlocked(st.email, st.unlockToken, "done", st.remind && { ...st.remind, reference: p.reference, claim: p.claim });
+          if (st.status === "expired") this.earlier = this.earlier.filter((x) => x !== p);
+        } catch {}
+      }
+      if (this.isConnected) this.watchEarlier();
+    }, POLL_MS * 3);
   }
   // Backd builds the unsigned transfer (supporter's wallet -> developer's wallet); the wallet signs and sends it.
   // Fee-free when it can be: the wallet only signs, and Coinbase's facilitator pays the SOL fee and sends it.
@@ -593,16 +661,38 @@ class BackdSupport extends HTMLElement {
       this.set({ busy: false, error: msg });
     }
   }
-  unlocked(email, unlockToken, step, cardDone = null) {
-    try { localStorage.setItem(storeKey(this.appId), JSON.stringify({ email, unlockToken })); } catch {}
-    clearTimeout(this.freshTimer); ls.set(payKey(this.appId), null);
-    this.set({ step, open: true, pay: null, sent: false, phase: null, code: "", error: "", busy: false, cardDone });
+  unlocked(email, unlockToken, step, remind = null, cardDone = null) {
+    if (!this.renewLink) try { localStorage.setItem(storeKey(this.appId), JSON.stringify({ email, unlockToken })); } catch {}
+    clearTimeout(this.freshTimer); clearTimeout(this.earlierTimer); clearTimeout(this.pollTimer); this.earlier = []; ls.set(this.payKey, null);
+    this.set({ step, open: true, pay: null, sent: false, phase: null, code: "", error: "", busy: false, cardDone, remind });
     if (step === "done" && this.s.supporters != null) this.loadAppInfo();
     this.dispatchEvent(new CustomEvent("backd:unlocked", { detail: { email, unlockToken }, bubbles: true, composed: true }));
   }
 
+  // The box on the thank-you screen. It answers the tap at once and saves behind it; if that fails, it goes back and says so.
+  remindBox() {
+    const r = this.s.remind;
+    if (!r) return "";
+    return `<label class="remind"><input type="checkbox" name="remind" aria-labelledby="bk-rt" aria-describedby="bk-roff" ${r.on ? "checked" : ""}><span class="rtick">${ICON.check}</span>
+            <span class="rt"><span id="bk-rt">Email me when it's time to renew</span><span class="rs"><span class="off" id="bk-roff">One email, the day before access ends</span><span class="on" aria-hidden="true">We'll email you on ${esc(sayDay(r.mailOn))}</span></span></span></label>
+          <span class="sr" role="status" id="bk-rsay"></span>`;
+  }
+  setRemind(on) {
+    const r = this.s.remind, box = this.shadowRoot.querySelector(".remind");
+    if (!r || !box) return;
+    const input = box.querySelector("input"), off = box.querySelector(".off"), yes = box.querySelector(".on"), say = this.shadowRoot.querySelector("#bk-rsay");
+    const words = () => { off.textContent = "One email, the day before access ends"; yes.textContent = `We'll email you on ${sayDay(r.mailOn)}`; };
+    words(); say.textContent = on ? yes.textContent : "No reminder";
+    if (on && !ls.get(remindKey(this.appId))) ls.set(remindKey(this.appId), [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join(""));
+    // one at a time and only the latest choice, so quick taps end on what the box shows; it still goes out if the page is left right away
+    this.reminding = (this.reminding ?? Promise.resolve()).then(async () => {
+      if (input.checked !== on) return;
+      try { await this.call("/v1/remind", { reference: r.reference, claim: r.claim, on, key: ls.get(remindKey(this.appId)) }, { keepalive: true }); }
+      catch { if (input.checked !== on) return; input.checked = !on; (on ? off : yes).textContent = say.textContent = "That didn't save. Tap to try again"; }
+    });
+  }
   async sendCode(resend) {
-    const email = this.s.email.trim();
+    const email = this.s.email = cleanEmail(this.s.email);
     if (!EMAIL_RE.test(email)) return this.fail("Enter the email you used to support", "#bk-uemail");
     this.set({ busy: true, error: "" });
     const t0 = Date.now();
@@ -620,6 +710,8 @@ class BackdSupport extends HTMLElement {
     try {
       const r = await this.call("/v1/unlock/verify", { email: this.s.email.trim(), code: this.s.code });
       await holdFrom(t0, BUSY_HOLD_MS);
+      // the code was right but that email doesn't support this app now (another address, or its 30 days are over): say so
+      if (r.active === false) return this.set({ busy: false, step: "unlock-email", code: "", error: `No Supporter access for ${r.email} right now. Try the email you paid with` });
       this.unlocked(r.email, r.unlockToken, "unlocked");
     } catch (err) { await holdFrom(t0, BUSY_ERR_MS); this.set({ busy: false, error: err.message }); }
   }
@@ -656,6 +748,7 @@ class BackdSupport extends HTMLElement {
     const presets = this.presets, other = !!s.custom.trim() || !!s.otherOn;
     const pick = other ? presets.length : Math.max(0, presets.indexOf(s.amount));
     const minNote = s.minAmount ? `, ${esc(money(s.minAmount))} or more` : "";
+    const forWho = this.renewLink ? `<span class="forw">for ${esc(this.getAttribute("for-email"))}</span>` : "";
     const waiting = `<div class="wait" role="status">${ICON.spin} Waiting for payment · <button type="button" class="link" data-act="to-amount">Change amount</button></div>`;
     const steps = {
       amount: () => `
@@ -667,17 +760,28 @@ class BackdSupport extends HTMLElement {
             <label class="other${other ? " on" : ""}"><span class="cur" aria-hidden="true">$</span><input id="bk-custom" name="custom" inputmode="decimal" autocomplete="off"
               aria-label="Other amount in USDC${minNote}" placeholder="${other ? `${esc(money(s.minAmount || 1))}+` : "Other"}" value="${esc(s.custom)}"></label>
           </div>
-          <div class="mail"><label class="sr" for="bk-email">Email for Supporter access</label>
+          ${this.renewLink ? forWho : `<div class="mail"><label class="sr" for="bk-email">Email for Supporter access</label>
             <input class="solo" id="bk-email" name="email" type="email" autocomplete="email" placeholder="Email for Supporter access" value="${esc(s.email)}">
-            ${this.privacyNote()}</div>
+            ${this.privacyNote()}</div>`}
           ${err}
           <button class="bk-btn${s.busy ? " busy" : ""}" type="submit" ${busy}>${s.busy ? `${ICON.spin} Getting your payment link` : this.payLabel()}</button>
           <div class="foot"><button type="button" class="link" data-act="to-unlock">Already a supporter?</button>
             <a class="powered" href="${esc(this.api)}/" target="_blank" rel="noopener">${ICON.mark}Powered by Backd</a></div>
         </form>`,
       pay: () => {
-        if (!s.pay) return "";
-        const head = `<div class="paid"><span class="sr" id="bk-title">Pay from your wallet</span><div class="big">$${esc(money(s.pay.amount))} <small>USDC</small></div></div>`;
+        if (!s.pay && !s.waitFor) return "";
+        const head = `<div class="paid"><span class="sr" id="bk-title">Pay from your wallet</span><div class="big">$${esc(money(s.pay?.amount ?? s.waitFor))} <small>USDC</small></div>${forWho}</div>`;
+        // A renewal while its payment link is made: the same step at its final size, not tappable yet.
+        if (!s.pay) return `
+        <div class="step center">${head}
+          ${browserWallet() ? `<p>Your wallet will ask you to approve.</p>
+          <button type="button" class="bk-btn" disabled>Pay with wallet</button>` : isPhone() ? `
+          <div class="wallets" aria-hidden="true">${WALLET_APPS.map(([n, , icon]) => `<span class="wal off"><img src="${esc(this.api)}/widget/${icon}" alt="" width="28" height="28">${n}</span>`).join("")}</div>
+          <div class="links" aria-hidden="true"><span class="link">Other wallet</span><span>·</span><span class="link">Show QR code</span></div>` : `
+          <div class="qr off">${ICON.spin}</div>
+          <p>Scan with your phone's wallet app.</p>`}
+          <div class="wait" role="status">${ICON.spin} Getting your payment link</div>
+        </div>`;
         const qr = s.pay.qrSvg ? `<div class="qr" role="img" aria-label="QR code of the payment link">${s.pay.qrSvg}</div>` : "";
         // Opened inside a wallet from a phone: pay here, then go back to where you started.
         if (s.pay.handoff) return `
@@ -689,8 +793,8 @@ class BackdSupport extends HTMLElement {
         </div>`;
         const card = this.cardOn() && !s.sent && !s.phase;
         return `
-        <div class="step center">${card ? `<span class="sr" id="bk-title">Pay</span><div class="price"><b>$${esc(money(s.pay.amount))}</b><span>USDC</span></div>
-          <div class="cardopt"><button type="button" class="bk-btn" data-act="card">${CARD_ICON}Pay by Card</button>${SECURED_AP}</div>
+        <div class="step center">${card ? `<span class="sr" id="bk-title">Pay</span><div class="price"><b>$${esc(money(s.pay.amount))}</b><span>USDC</span></div>${forWho}
+          <div class="cardopt">${this.renewLink ? `<a class="bk-btn" href="${esc(this.api)}/support/${esc(encodeURIComponent(this.appId))}?amount=${esc(encodeURIComponent(s.pay.amount))}">${CARD_ICON}Pay by Card</a>` : `<button type="button" class="bk-btn" data-act="card">${CARD_ICON}Pay by Card</button>`}${SECURED_AP}</div>
           <div class="or">or pay from a wallet</div>` : head}
           ${browserWallet() ? `
           ${s.sent ? `<p>Payment sent. It takes a few seconds to confirm.</p>` : `
@@ -711,11 +815,13 @@ class BackdSupport extends HTMLElement {
           <div class="price"><b>$${esc(money(s.cardDone.amount ?? ""))}</b><span>USDC</span></div>
           <div class="wl">${this.doneGlass ??= glassHTML({ full: true })}</div>
           <div class="head"><h2 id="bk-title">Thank you for your support</h2><p>Supporter access is on for 30 days.</p></div>
+          ${this.remindBox()}
           <button type="button" class="bk-btn" data-act="done">Done</button>
         </div>` : `
         <div class="step center">
           <span class="ok">${ICON.check}</span>
-          <div class="head"><h2 id="bk-title">Thank you for your support</h2><p>Supporter access is on for 30 days.</p></div>
+          <div class="head"><h2 id="bk-title">Thank you for your support</h2><p>${this.renewLink && s.remind ? `Your access is on until ${esc(sayDay(s.remind.endsOn))}.` : "Supporter access is on for 30 days."}</p></div>
+          ${this.remindBox()}
           <button type="button" class="bk-btn" data-act="done">Done</button>
         </div>`,
       "unlock-email": () => `

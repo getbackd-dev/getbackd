@@ -94,7 +94,7 @@ npm start                                    # listens on PORT, default 8787
 ## 4. Before other people use it
 
 - **Privacy policy and terms.** The widget links to `/privacy` under each email box, and app registration points to `/terms`. Put your own `privacy.html` and `terms.html` in `public/`; both Vercel and the Node server serve them there. Until then those addresses show "not found".
-- **Email codes.** Supporters getting access back on another device need email: set `RESEND_API_KEY` and a `BACKD_EMAIL_FROM` address on a domain you verified in Resend. Without it, codes go nowhere on a hosted server (same-browser unlock still works).
+- **Email codes.** Supporters getting access back on another device need email: set `RESEND_API_KEY` and a `BACKD_EMAIL_FROM` address on a domain you verified in Resend. Without it, codes go nowhere on a hosted server (same-browser unlock still works). Sign-in on the supporter page (`/me`) and renewal reminders use the same email; the daily `/api/cron` job sends the reminders. Set `BACKD_SUPPORT_EMAIL` too: anti-spam laws usually want a way to reach you in an email like that.
 - **Security reports.** Turn on private vulnerability reporting in your repository's settings, and keep dependencies up to date (`npm audit`).
 
 ## Pay by Card (optional, test money only)

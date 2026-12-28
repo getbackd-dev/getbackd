@@ -2,7 +2,7 @@
 //   Public, called from the supporter's browser (identified by the public app id):
 //     POST /v1/pay-link       {appId, email}        -> Solana Pay link (no code needed to pay)
 //     POST /v1/unlock/start   {appId, email}        -> emails a 6-digit code
-//     POST /v1/unlock/verify  {appId, email, code}  -> {unlockToken}
+//     POST /v1/unlock/verify  {appId, email, code}  -> {unlockToken, active}
 //     POST /v1/pay-status    {appId, reference}    -> {status} and, once paid, {unlockToken, email}
 //     POST /v1/app-info      {appId}               -> {name, supporters} for the widget's badge
 //     GET  /widget/<file>.mjs                      -> the drop-in widget (ES modules)
@@ -26,9 +26,18 @@
 //     POST /v1/rotate-key         Bearer sk_...  {}          -> {apiKey} a new secret key; the old one stops working at once
 //     POST /v1/owner/summary      Bearer bo_... (or X-Backd-Owner-Key)  {tzMinutes?} -> counts and totals for the whole of this Backd (owner keys only, src/owner.mjs)
 //     POST /v1/owner/status       Bearer bo_... (or X-Backd-Owner-Key)  {sealed}    -> keep the owner's sealed status note (write keys only)
+//   Supporter page (email code sign-in, session cookie, own Origin only; see src/supporter.mjs):
+//     GET  /me                            -> the page: every app this email backs
+//     POST /v1/me/{start,verify,list,export,remove,signout}
+//   Support page (a plain link to one app's Support popup, see src/supportpage.mjs):
+//     GET  /support/<appId>?amount=5      -> the page; the person approves in their own wallet
 //   Developer dashboard (wallet sign-in, session cookie, own Origin only; see src/dash.mjs):
 //     GET  /dashboard                     -> the page
 //     POST /v1/dash/{nonce,signin,phone-start,phone-connect,phone-finish,signout,me,app,minimum,accent,rotate-key,wallet,delete}
+//   "Email me when it's time to renew" (src/renewal.mjs): one email the day before access ends, only when asked for:
+//     POST /v1/remind      {appId, reference, claim, on, key?}  -> {on}   (the browser whose payment landed)
+//     GET  /renew/<id>  -> pay again, from the emailed link; POST /v1/renew-link {appId, link, amount} -> as /v1/pay-link
+//     GET|POST /renew/<id>/stop  -> stops the reminders (one click in mail apps too)
 //   Developer sign-up (open, rate-limited; used by the MCP plug-in):
 //     POST /v1/register  {name, wallet, minAmount?}  -> {appId, apiKey}   (wallet = public address only)
 import http from 'http';
@@ -52,11 +61,16 @@ import { ensureDemoApp, demoCheck } from './demo.mjs';
 import { handleMcp } from './mcp-hosted.mjs';
 import { agentSupport, appDoor, sweepPending, overX402Limit, facilitatorChoice } from './x402.mjs';
 import { handleDash, serveDashboard } from './dash.mjs';
-import { SITE_URL } from '../site.config.mjs';
+import { handleMe, servePortal } from './supporter.mjs';
+import { supportPage, supportPageUrl, linkAmount } from './supportpage.mjs';
+import { SITE_URL, NEWSLETTER } from '../site.config.mjs';
 import { WEBHOOK_PATH, handleWebhook, webhookState } from './cardwebhook.mjs';
 import { noteWebhook, cardRoutes, cardStatus, serveCardPage, sameOrigin, cardRefused, cardSweep, testWalletState, testWalletLine, rehearsalRoomUsd, testWalletLow, CARD_TEST_MAX_USD, CARD_PER_HOUR, APPLE_FILE_PATH } from './card.mjs';
 import { noteSent } from './cardunsent.mjs';
 import { OWNER_ROUTES, ownerSummary, ownerStatus, STATUS_MAX_CHARS } from './owner.mjs';
+import { renewPage, renewalOf, reminderBox, setReminder, sendReminders, pruneReminders, maskEmail } from './renewal.mjs';
+
+const newsletter = NEWSLETTER ? await import('./newsletter.mjs') : null; // hosted Backd's own; a copy has no such file
 
 const sha = x => crypto.createHash('sha256').update(x).digest('hex');
 const same = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -90,6 +104,18 @@ export function parseAmount(raw) {
   return str;
 }
 
+async function newPayLink(dev, email, rawAmount, httpReq, renew = false) {
+  await refuseSanctioned(dev.wallet);
+  const amount = parseAmount(rawAmount), min = minOf(dev);
+  if (amount != null && Number(amount) < min) throw new AccessError('below_minimum', `The minimum is $${min} USDC`);
+  // The reference ends up public on chain once paid, so it can't prove anything on its own.
+  // The claim secret never leaves this response; only its hash is kept.
+  const claim = crypto.randomBytes(24).toString('base64url');
+  const r = await createRequest(email, dev.wallet, amount, { claimHash: sha(claim), app: dev.appId, minUsdc: min, renew },
+    q => hit(q, `paylink:${callerIp(httpReq)}`, PAY_LINKS_PER_HOUR, 3600e3, slowDown));
+  const qrSvg = await QRCode.toString(r.url, { type: 'svg', margin: 0, errorCorrectionLevel: 'M' });
+  return { url: r.url, reference: r.reference, claim, amount, minAmount: min, qrSvg, network: NETWORK.label, testMoney: NETWORK.testMoney };
+}
 // Only the browser that asked for the link holds its claim secret.
 async function ownRequest(b) {
   const dev = await appOf(b.appId);
@@ -128,17 +154,21 @@ const routes = {
   'POST /v1/owner/status': (b, httpReq) => ownerStatus(b, httpReq),
   'POST /v1/pay-link': async (b, httpReq) => {
     const dev = await appOf(b.appId);
-    await refuseSanctioned(dev.wallet);
     if (!b.email || String(b.email).trim().length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(b.email).trim())) throw new AccessError('bad_email', 'That does not look like an email');
-    const amount = parseAmount(b.amount), min = minOf(dev);
-    if (amount != null && Number(amount) < min) throw new AccessError('below_minimum', `The minimum is $${min} USDC`);
-    // The reference ends up public on chain once paid, so it can't prove anything on its own.
-    // The claim secret never leaves this response; only its hash is kept.
-    const claim = crypto.randomBytes(24).toString('base64url');
-    const r = await createRequest(b.email, dev.wallet, amount, { claimHash: sha(claim), app: dev.appId, minUsdc: min },
-      q => hit(q, `paylink:${callerIp(httpReq)}`, PAY_LINKS_PER_HOUR, 3600e3, slowDown));
-    const qrSvg = await QRCode.toString(r.url, { type: 'svg', margin: 0, errorCorrectionLevel: 'M' });
-    return { url: r.url, reference: r.reference, claim, amount, minAmount: min, qrSvg, network: NETWORK.label, testMoney: NETWORK.testMoney };
+    return newPayLink(dev, b.email, b.amount, httpReq);
+  },
+  // The same, from the link in a renewal reminder (src/renewal.mjs): the link says whose access it is. The email is never sent back.
+  'POST /v1/renew-link': async (b, httpReq) => {
+    const { dev, email } = await renewalOf(String(b.appId ?? ''), b.link);
+    return newPayLink(dev, email, b.amount, httpReq, true);
+  },
+  // "Email me when it's time to renew", ticked or unticked on the thank-you screen: only by the browser whose payment landed.
+  'POST /v1/remind': async b => {
+    const { dev, req } = await ownRequest(b);
+    if (req.status !== 'paid') throw new AccessError('not_paid', 'This payment has not landed yet');
+    if (typeof b.on !== 'boolean') throw new AccessError('bad_choice', 'Say on or off');
+    await setReminder(dev.appId, req.email, b.on, b.key);
+    return { on: b.on };
   },
   // The widget polls this while the supporter pays. Only the browser that asked for the link
   // holds the claim secret, so it proves "I made this payment": once paid, Backd hands back an
@@ -150,7 +180,11 @@ const routes = {
       await finishCoveredFor(req.reference); // a fee-free payment sent but not yet seen on chain
       ({ req } = await ownRequest(b));
     }
-    if (req.status === 'paid') return { status: 'paid', email: req.email, unlockToken: makeToken(dev.appId, req.email, 'payment') };
+    if (req.status === 'paid') {
+      const remind = await reminderBox(dev.appId, req.email, { key: b.remindKey, renewing: req.renew }).catch(() => null); // the box is an extra: a paid answer never waits on it
+      if (req.renew) return { status: 'paid', email: maskEmail(req.email), remind }; // paid from an emailed link: not proof of whose email it is
+      return { status: 'paid', email: req.email, unlockToken: makeToken(dev.appId, req.email, 'payment'), remind };
+    }
     return { status: req.status === 'pending' && now() > req.expiresAt ? 'expired' : req.status };
   },
   // Same transfer as the link, built unsigned for a wallet that lives in this browser. With the claim
@@ -189,6 +223,7 @@ const routes = {
     await kvSet(appInfoKey(dev.appId), info, APP_INFO_CACHE_SEC).catch(() => {});
     return info;
   },
+  ...(newsletter && { 'POST /v1/newsletter': (b, req) => newsletter.newsletterSignup(b, callerIp(req), publicUrl()) }),
   'POST /v1/unlock/start': (b, req) => startUnlock(b.appId, b.email, callerIp(req)),
   'POST /v1/unlock/verify': (b, req) => finishUnlock(b.appId, b.email, b.code, callerIp(req)),
   'POST /v1/access': (b, req) => checkAccess((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''), b.unlockToken),
@@ -199,7 +234,8 @@ const routes = {
   'POST /v1/app-settings': appSettings,
   'POST /v1/rotate-key': rotateKey,
   // Pay by Card (src/card.mjs): Apple Pay through Coinbase for supporters with no wallet. Off unless switched on.
-  ...cardRoutes({ ownRequest, callerIp }),
+  // Never for a payment started from a renewal link: Coinbase's sign-in needs the full email, which that link's holder isn't told.
+  ...cardRoutes({ callerIp, ownRequest: async b => { const r = await ownRequest(b); if (r.req.renew) throw new AccessError('not_here', 'Pay by Card isn\'t available from this link', 403); return r; } }),
 };
 // The card routes other than "available" answer only Backd's own card screen (same origin), and none
 // of them exist while the switch is off.
@@ -290,9 +326,11 @@ async function sweep() {
   try { await tx(q => hit(q, 'sweep', 1, SWEEP_EVERY_MS, () => Object.assign(new Error('skip'), { skip: true }))); }
   catch (e) { if (e.skip) return { ok: true, skipped: true }; throw e; }
   await refreshSanctionsList().catch(e => console.log('sanctions list refresh failed:', e.message));
-  await watchOnce(() => {}); await sweepPending(); await prune();
+  await watchOnce(() => {}); await sweepPending(); await prune(); await pruneReminders();
+  await sendReminders(publicUrl()).catch(e => console.log('renewal reminders failed:', e.message)); // after watchOnce: a renewal that just landed isn't reminded about
   await cardSweep().catch(e => console.log('card sweep failed:', e.message));
   await dailyBackup().catch(e => console.log('backup failed:', e.message));
+  await checkRequests({ late: true }).catch(e => console.log('late payments check failed:', e.message)); // last: it can be slow
   return { ok: true };
 }
 
@@ -337,6 +375,18 @@ export async function handle(req, res, log = console.log) {
       return await handleDash(req, res, urlPath, callerIp(req), log);
     }
     if ((urlPath === '/dashboard' || urlPath.startsWith('/dashboard/')) && (req.method === 'GET' || req.method === 'HEAD')) return serveDashboard(urlPath, res);
+    // The supporter page: every app an email backs, after an email code (src/supporter.mjs). Own page only, no CORS.
+    if (urlPath.startsWith('/v1/me/')) return await handleMe(req, res, urlPath, callerIp(req), log);
+    if ((urlPath === '/me' || urlPath.startsWith('/me/')) && (req.method === 'GET' || req.method === 'HEAD')) return servePortal(urlPath, res);
+    // The support page: a plain link to one app's Support popup (src/supportpage.mjs).
+    if (urlPath.startsWith('/support/') && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (!storageReady()) return send(503, NO_DB);
+      if (await overLimit(`api:${callerIp(req)}`, API_PER_HOUR, 3600)) throw slowDown();
+      await setup();
+      const p = await supportPage(urlPath, query), page = p.type.startsWith('text/html');
+      res.writeHead(p.status, { 'Content-Type': p.type, 'Cache-Control': page ? 'no-store' : 'no-cache', ...SECURITY_HEADERS, ...(page ? PAGE_HEADERS : {}) });
+      return res.end(req.method === 'HEAD' ? undefined : p.body);
+    }
     if ((req.method === 'GET' || req.method === 'HEAD') && (urlPath.startsWith('/card/') || urlPath === '/wallet' || urlPath === APPLE_FILE_PATH) && serveCardPage(urlPath, res)) return;
     // The card screen's routes answer Backd's own page only: no CORS header, not even on a preflight.
     if (urlPath.startsWith('/v1/card/') && urlPath !== '/v1/card/available') ownOnly = true;
@@ -344,6 +394,8 @@ export async function handle(req, res, log = console.log) {
     // On Vercel there is no disk: without the database connected nothing can be saved.
     if (!storageReady()) return send(503, NO_DB);
     if (urlPath === '/api/cron' || urlPath === '/cron') { await setup(); return send(200, await sweep()); }
+    if (newsletter && (urlPath === '/newsletter/signup' || urlPath === '/newsletter/confirm' || urlPath === '/newsletter/unsubscribe')) return await newsletterRoute(req, res, urlPath, query, send);
+    if (urlPath.startsWith('/renew/')) return await renewRoute(req, res, urlPath, send);
     if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(urlPath, res, send);
     const name = `${req.method} ${urlPath}`, route = routes[name];
     if (!route) return send(404, { error: 'not_found' });
@@ -388,6 +440,44 @@ export async function handle(req, res, log = console.log) {
   }
 }
 
+// The newsletter's two pages: a plain HTML form posts back here (no script needed), and mail apps POST
+// the unsubscribe link for one-click unsubscribe (RFC 8058). Same per-IP limit as the API.
+async function newsletterRoute(req, res, urlPath, query, send) {
+  const body = await formBody(req, send);
+  if (!body) return;
+  const html = await newsletter.newsletterPage(urlPath, req.method === 'POST' ? 'POST' : 'GET', query, body, publicUrl(), callerIp(req));
+  sendPage(req, res, 200, html);
+}
+// The pages behind a renewal reminder's links (src/renewal.mjs). The Stop page works the same way: a form, or one click in a mail app.
+async function renewRoute(req, res, urlPath, send) {
+  const body = await formBody(req, send);
+  if (!body) return;
+  if (req.method === 'POST' && !/\/stop\/?$/.test(urlPath)) return send(405, { error: 'method_not_allowed' });
+  const p = await renewPage(urlPath, req.method === 'POST' ? 'POST' : 'GET', body);
+  sendPage(req, res, p.status, p.body);
+}
+const sendPage = (req, res, status, html) => {
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...SECURITY_HEADERS, ...PAGE_HEADERS });
+  res.end(req.method === 'HEAD' ? undefined : html);
+};
+// A small page's request: GET, or a plain HTML form posted back. Counts it against the caller's limit; null = already answered.
+async function formBody(req, send) {
+  const no = (...a) => { send(...a); return null; };
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'POST') return no(405, { error: 'method_not_allowed' });
+  if (await overLimit(`api:${callerIp(req)}`, API_PER_HOUR, 3600)) throw slowDown();
+  let body = {};
+  if (req.method === 'POST') {
+    if (req.body !== undefined && req.body !== null && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) body = req.body; // Vercel parsed it
+    else {
+      let raw = typeof req.body === 'string' ? req.body : Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
+      if (req.body === undefined) for await (const c of req) { raw += c; if (raw.length > 2_000) return no(413, { error: 'too_big' }); }
+      body = Object.fromEntries(new URLSearchParams(raw));
+    }
+  }
+  await setup();
+  return body;
+}
+
 // What a fee-free Support-button payment is for, as the facilitator sees it: the app and amount, no email.
 export const supportResource = req => `${publicUrl()}/api/x402/support?app=${encodeURIComponent(String(req.app ?? ''))}&amount=${encodeURIComponent(String(req.amountAsked ?? ''))}`;
 export const publicUrl = () => (process.env.BACKD_PUBLIC_URL || SITE_URL).replace(/\/$/, '');
@@ -426,7 +516,9 @@ async function x402Route(req, res, query, send) {
   const out = await agentSupport(ask, payment ?? null, { resourceUrl, ip });
   res.writeHead(out.status, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*',
     'Access-Control-Expose-Headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE', 'Cache-Control': 'no-store', ...SECURITY_HEADERS, ...out.headers });
-  res.end(JSON.stringify(out.body));
+  // The price as x402 defines it is in the header; the body says it too, plus what to do without an x402 wallet.
+  res.end(JSON.stringify(out.status === 402 && !payment ? { ...out.body, noWallet: { approveUrl: supportPageUrl(publicUrl(), String(ask.app).trim(), linkAmount(ask.amount)),
+    note: 'Can\'t pay this yourself? Give your person this link. They check the app and amount and approve in their own wallet.' } } : out.body));
 }
 
 export function startServer({ port = 8787, watchEveryMs = 5000, log = console.log } = {}) {

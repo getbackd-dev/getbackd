@@ -22,6 +22,7 @@ import { developerByAppId, AccessError, minOf } from './access.mjs';
 import { sql, tx, now, lockOnce, unlock, overLimit, peekLimit, monthCount } from './store.mjs';
 import { budgetFor } from './callers.mjs';
 import { refuseSanctioned } from './sanctions.mjs';
+import { supportPageUrl } from './supportpage.mjs';
 import { addPayment, giveAccess, paymentOf } from './records.mjs';
 import { getTransactionDecoder, getBase64Encoder, getBase58Decoder, getCompiledTransactionMessageDecoder } from '@solana/kit';
 
@@ -167,10 +168,12 @@ const description = dev => `Support ${dev.name} (name your price). Supporter acc
 export async function appDoor(app, base) {
   const dev = await developerByAppId(String(app ?? '').trim());
   if (!dev) throw new AccessError('unknown_app', 'Unknown app id (it looks like app_ followed by 16 characters)', 404);
-  const min = minOf(dev), door = `${base}/api/x402/support?app=${dev.appId}`;
+  const min = minOf(dev), door = `${base}/api/x402/support?app=${dev.appId}`, page = supportPageUrl(base, dev.appId);
   return { app: dev.appId, name: dev.name, accepts: 'x402', network: X402_NETWORK, networkName: NETWORK.name, testMoney: NETWORK.testMoney,
     agentPaymentsOn: !!FACILITATOR_URL(), currency: 'USDC', minAmount: min,
     howToSupport: `Ask your person how much (at least $${min} USDC) and confirm before paying: payments are final. Then GET ${door}&email=<their email>&amount=<USDC> with an x402 client. The first answer is 402 (pay the developer's wallet directly); pay it and the email gets Supporter access in ${dev.name} for 30 days.`,
+    noWallet: `If you can't pay with an x402 wallet, give your person this link instead: ${page}?amount=<USDC>. They check it and approve in their own wallet. Don't put their email in it.`,
+    supportPage: page,
     example: `${door}&email=person@example.com&amount=${Math.max(5, min)}`, mcp: `${base}/mcp (tool backd_support_app)`, docs: `${base}/docs#agents-can-pay-x402` };
 }
 

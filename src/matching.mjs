@@ -6,6 +6,8 @@ import { chain, rpc, USDC_MINT, NETWORK, usdcAccountOf, newReference, solanaPayU
 export { chain, rpc, USDC_MINT, NETWORK };
 export const ACTIVE_DAYS = 30;
 export const REQUEST_TTL_MIN = 30; // a request link is valid this long
+export const LATE_DAYS = 2;        // a payment that lands after that still counts, for as long as the link is kept (prune)
+export const LATE_MAX = 100;       // how many such links one look covers
 
 import { sql, tx, now, allowErase, SECURITY_EVENTS_KEEP_DAYS, TOOL_CALLS_KEEP_DAYS } from './store.mjs';
 import { linkOf, toMicro, addPayment, giveAccess, supporterOf } from './records.mjs';
@@ -19,17 +21,17 @@ const scopeOf = req => req.app ?? req.recipient;
 // ---------- 1. create a payment request for an email ----------
 // amount (optional, in USDC) is the price the supporter named in the widget. It goes into
 // the link so the wallet opens with it filled in. Any amount that arrives still counts.
-// extra: { app, minUsdc, claimHash }. guard(q) runs in the same transaction (e.g. a rate limit).
+// extra: { app, minUsdc, claimHash, renew }. guard(q) runs in the same transaction (e.g. a rate limit).
 export async function createRequest(email, developer, amount = null, extra = {}, guard = async () => {}) {
   const reference = await newReference(); // one-time, random, holds nothing
   const recipient = String(developer);
   const t = now();
   await tx(async q => {
     await guard(q);
-    await q(`insert into pay_links (reference, email, recipient, mint, app, status, created_at, expires_at, amount_asked_micro, min_micro, claim_hash)
-      values ($1, $2, $3, $4, $5, 'pending', $6, $7, $8, $9, $10)`,
+    await q(`insert into pay_links (reference, email, recipient, mint, app, status, created_at, expires_at, amount_asked_micro, min_micro, claim_hash, renew)
+      values ($1, $2, $3, $4, $5, 'pending', $6, $7, $8, $9, $10, $11)`,
     [reference, email.trim().toLowerCase(), recipient, String(USDC_MINT), extra.app ?? null, t, t + REQUEST_TTL_MIN * 60e3,
-      amount != null ? toMicro(amount) : null, extra.minUsdc != null ? toMicro(extra.minUsdc) : null, extra.claimHash ?? null]);
+      amount != null ? toMicro(amount) : null, extra.minUsdc != null ? toMicro(extra.minUsdc) : null, extra.claimHash ?? null, !!extra.renew]);
   });
   // without an amount the supporter names their price in the wallet instead
   const url = solanaPayUrl({ recipient, splToken: USDC_MINT, reference, amount,
@@ -67,15 +69,19 @@ export async function verify(signature, req) {
 // fresh copy at the end. Anything the API saved meanwhile (new links, codes) is kept.
 export const watchOnce = (log = console.log) => checkRequests({}, log);
 // which: {} for every open link, or { reference } / { email, scope } / { references: [...] }.
+// late: true also looks again at links that ran out in the last LATE_DAYS (newest first, LATE_MAX at most): a wallet
+// can send the payment after the link's 30 minutes, and that person paid. Not on every check (each link is a question
+// to Solana): once a day in the sweep, and when someone types an email code.
 // The chain lookups are slow, so they run outside any transaction; each result is then saved in a
 // short transaction of its own (a payment already saved by someone else is simply skipped).
 export async function checkRequests(which = {}, log = () => {}) {
-  const where = ["status = 'pending'"], args = [];
+  const where = [which.late ? "status in ('pending', 'expired')" : "status = 'pending'"], args = [];
+  if (which.late) { args.push(now() - LATE_DAYS * 864e5); where.push(`created_at > $${args.length}`); }
   if (which.reference) { args.push(which.reference); where.push(`reference = $${args.length}`); }
   if (which.references) { args.push(which.references); where.push(`reference = any($${args.length})`); }
   if (which.email) { args.push(which.email); where.push(`email = $${args.length}`); }
   if (which.scope) { args.push(which.scope); where.push(`coalesce(app, recipient) = $${args.length}`); }
-  const open = (await sql(`select * from pay_links where ${where.join(' and ')} order by created_at`, args)).map(linkOf);
+  const open = (await sql(`select * from pay_links where ${where.join(' and ')} order by created_at${which.late ? ` desc limit ${LATE_MAX}` : ''}`, args)).map(linkOf);
   for (const req of open) {
     let sigs;
     try {
@@ -83,7 +89,7 @@ export async function checkRequests(which = {}, log = () => {}) {
       sigs = await chain.signaturesFor(req.reference);
     } catch (e) { log(`  rpc error for ${req.email}: ${e.message}`); continue; }
     if (!sigs.length) {
-      if (now() > req.expiresAt) {
+      if (req.status === 'pending' && now() > req.expiresAt) {
         await sql("update pay_links set status = 'expired' where reference = $1 and status = 'pending'", [req.reference]);
         log(`  ${req.email}: request expired, nothing paid`);
       }
@@ -141,11 +147,13 @@ export async function prune() {
       await q('delete from payments where paid_at + $2 < $1', [keepFrom, ACTIVE_DAYS * 864e5]);
     }
     const rejected = await n('delete from rejected where at < $1', [t - KEEP_REJECTED_DAYS * 864e5]);
+    // newsletter sign-ups never confirmed: gone once the 2-day link has expired
+    const unconfirmed = await n("delete from newsletter where status = 'pending' and asked_at < $1", [old]);
     await q('delete from security_events where at < $1', [t - SECURITY_EVENTS_KEEP_DAYS * 864e5]);
     await q('delete from tool_calls where at < $1', [t - TOOL_CALLS_KEEP_DAYS * 864e5]);
     await q(`insert into data_changes (at, action, tbl, count, reason) select $1, 'delete', tbl, c, 'retention'
-      from (values ('pay_links', $2::int), ('codes', $3::int), ('supporters', $4::int), ('rejected', $5::int)) v(tbl, c) where c > 0`,
-    [t, links, codes, supporters, rejected]);
+      from (values ('pay_links', $2::int), ('codes', $3::int), ('supporters', $4::int), ('rejected', $5::int), ('newsletter', $6::int)) v(tbl, c) where c > 0`,
+    [t, links, codes, supporters, rejected, unconfirmed]);
   });
 }
 

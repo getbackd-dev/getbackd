@@ -14,7 +14,7 @@ export const appOf = r => r && {
 export const linkOf = r => r && {
   reference: r.reference, email: r.email, recipient: r.recipient, mint: r.mint, createdAt: r.created_at, expiresAt: r.expires_at,
   status: r.status, ...opt('app', r.app), ...opt('amountAsked', toUsdc(r.amount_asked_micro)), ...opt('minUsdc', toUsdc(r.min_micro)),
-  ...opt('claimHash', r.claim_hash), ...opt('signature', r.signature),
+  ...opt('claimHash', r.claim_hash), ...opt('signature', r.signature), ...(r.renew ? { renew: true } : {}),
 };
 export const paymentOf = r => r && {
   signature: r.signature, reference: r.reference, email: r.email, ...opt('app', r.app), ...opt('via', r.via),

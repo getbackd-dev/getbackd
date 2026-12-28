@@ -16,6 +16,10 @@ export const CDP_PROJECT_ID = null;
 export const CARD_INPOPUP_HOSTS = [];
 // The one-line setup prompt for coding agents: "Add Backd to this app: <your address>/setup".
 export const setupPrompt = (host = SITE_HOST) => `Add Backd to this app: ${host}/setup`;
+// Your own address for questions, named at the foot of the renewal reminder. Set BACKD_SUPPORT_EMAIL.
+export const SUPPORT_EMAIL = process.env.BACKD_SUPPORT_EMAIL || null;
+// The hosted service's newsletter isn't part of this copy.
+export const NEWSLETTER = false;
 // Owner keys (your own numbers feed, POST /v1/owner/summary): SHA-256 of each key only, never the key itself,
 // as { '<sha256 hex>': 'read' | 'write' }. Make one with node tools/owner-key.mjs. Or set BACKD_OWNER_KEYS.
 export const OWNER_KEYS = {};

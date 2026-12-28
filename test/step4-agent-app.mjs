@@ -31,7 +31,7 @@ check('Support button shows on the agent-built page', (await w.locator('.launche
 check('supporter feature starts locked', !(await page.evaluate(() => document.documentElement.hasAttribute('data-backd-supporter'))));
 await page.screenshot({ path: process.env.SHOTS + '/1-locked.png' }).catch(() => {});
 await w.locator('.launcher .backd-rainbow').click();
-check('popup opens: "Support Acme Notes"', (await w.locator('h2').textContent()) === 'Support Acme Notes');
+check('popup opens: "Support Acme Notes"', (await w.locator('#bk-title').textContent()) === 'Support Acme Notes');
 await w.locator('#bk-custom').fill('0.5');
 await w.locator('#bk-email').fill(EMAIL);
 await page.screenshot({ path: process.env.SHOTS + '/2-popup.png' }).catch(() => {});
@@ -42,7 +42,7 @@ check('pay link carries the named price', /amount=0\.5\b/.test(href), href.slice
 const sig = await payLink(href, await loadKey(process.env.PAYER || 'supporterA'), 0.5);
 console.log('   paid 0.5 devnet USDC, tx', sig);
 await w.locator('h2', { hasText: 'Thank you for your support' }).waitFor({ timeout: 90000 }).catch(() => {});
-check('widget says thank you once the payment lands', (await w.locator('h2').textContent().catch(() => '')) === 'Thank you for your support');
+check('widget says thank you once the payment lands', (await w.locator('#bk-title').textContent().catch(() => '')) === 'Thank you for your support');
 await page.waitForFunction(() => document.documentElement.hasAttribute('data-backd-supporter'), null, { timeout: 15000 }).catch(() => {});
 check('page unlocks the supporter feature (server said active)', await page.evaluate(() => document.documentElement.hasAttribute('data-backd-supporter')));
 const token = await page.evaluate(() => document.querySelector('backd-support').unlockToken);

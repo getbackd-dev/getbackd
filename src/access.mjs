@@ -7,7 +7,7 @@ import { NETWORK } from './solana.mjs';
 import crypto from 'crypto';
 import { sql, tx, now, keptSecret, hit, hits, securityEvent } from './store.mjs';
 import { appOf, getApp, toMicro } from './records.mjs';
-import { supporterStatus } from './matching.mjs';
+import { supporterStatus, checkRequests } from './matching.mjs';
 import { sendCode } from './email.mjs';
 
 export const CODE_TTL_MIN = 10;        // a code works for 10 minutes
@@ -73,10 +73,15 @@ export async function developerByAppId(appId) {
 export async function startUnlock(appId, rawEmail, ip = 'local') {
   const dev = await developerByAppId(appId);
   if (!dev) throw new AccessError('unknown_app', 'Unknown app id', 404);
+  return startCode(appId, rawEmail, ip, () => ({ appName: dev.name }));
+}
+// One 6-digit code for <scope>:<email>. scope = an app id (unlock), or "portal" (the supporter page, src/supporter.mjs).
+// All the limits hold across scopes (per inbox, per place), so the supporter page can't be used to flood an inbox either.
+export async function startCode(scope, rawEmail, ip, mailOpts) {
   await loadSecret();
   const email = norm(rawEmail);
   if (!looksLikeEmail(email)) throw new AccessError('bad_email', 'That does not look like an email');
-  const key = `${appId}:${email}`;
+  const key = `${scope}:${email}`;
   const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
   await tx(async q => {
     await q('insert into codes (key) values ($1) on conflict (key) do nothing', [key]);
@@ -94,16 +99,25 @@ export async function startUnlock(appId, rawEmail, ip = 'local') {
     await q('update codes set code_hash = $2, expires_at = $3, attempts = 0, used = false, sends = $4 where key = $1',
       [key, hmac(`${key}:${code}`), t + CODE_TTL_MIN * 60e3, JSON.stringify([...sends, t])]);
   });
-  await sendCode(email, code, dev.name);
+  const o = mailOpts(email);
+  await sendCode(email, code, o.appName, o.purpose);
   // Same answer whether or not the email has ever paid: no leaking who supports whom.
   return { sent: true, expiresInMin: CODE_TTL_MIN };
 }
 
 // ---------- unlock, part 2: check the code, hand back a signed unlock token ----------
 export async function finishUnlock(appId, rawEmail, rawCode, ip = 'local') {
+  const email = await checkCode(appId, rawEmail, rawCode, ip, 'unlock code');
+  await checkRequests({ email, scope: appId, late: true }); // someone who paid just after their link ran out finds their access here
+  // active: whether this email supports the app now, so the popup never says "unlocked" to someone who isn't a supporter.
+  // The code just proved it's their inbox, so this tells nobody else anything.
+  return { unlockToken: makeToken(appId, email), email, active: (await supporterStatus(email, appId)).active };
+}
+// Check a code for <scope>:<email> (used once). Returns the email it proved, or throws.
+export async function checkCode(scope, rawEmail, rawCode, ip, what) {
   await loadSecret();
   const email = norm(rawEmail), code = String(rawCode ?? '').trim();
-  const key = `${appId}:${email}`;
+  const key = `${scope}:${email}`;
   // Decide inside the write, so two guesses at the same moment can't both count as the first.
   const outcome = await tx(async q => {
     const [rec] = await q('select * from codes where key = $1 for update', [key]);
@@ -126,10 +140,10 @@ export async function finishUnlock(appId, rawEmail, rawCode, ip = 'local') {
     return null;
   });
   if (outcome) {
-    if (outcome[0] !== 'no_code' && outcome[0] !== 'expired') await securityEvent(outcome[0], ip, 'unlock code');
+    if (outcome[0] !== 'no_code' && outcome[0] !== 'expired') await securityEvent(outcome[0], ip, what);
     throw new AccessError(outcome[0], outcome[1], outcome[0] === 'slow_down' ? 429 : 400);
   }
-  return { unlockToken: makeToken(appId, email), email };
+  return email;
 }
 
 // token = base64url(payload).signature ; payload says which app, which email, until when

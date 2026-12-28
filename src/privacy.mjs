@@ -12,6 +12,10 @@ const TABLES = { requests: ['pay_links', linkOf], payments: ['payments', payment
   agentPending: ['x402_pending', r => ({ transaction: r.signature, app: r.app, email: r.email, usdc: Number(r.micro) / 1e6, at: r.at })],
   agentLost: ['x402_lost', r => ({ app: r.app, email: r.email, usdc: Number(r.micro) / 1e6, at: r.at })],
   // Pay by Card: a card payment not yet sent on to the app (kept at most 30 days, for one reminder email)
+  // Backd's own newsletter list (pending or confirmed)
+  newsletter: ['newsletter', r => ({ status: r.status, via: r.via, askedAt: Number(r.asked_at), confirmedAt: r.confirmed_at == null ? null : Number(r.confirmed_at) })],
+  // "Email me when it's time to renew", per app
+  reminders: ['renew_reminders', r => ({ app: r.app, on: r.is_on, changedAt: Number(r.changed_at), lastSentAt: r.sent_at == null ? null : Number(r.sent_at) })],
   cardUnsent: ['card_unsent', r => ({ app: r.app, wallet: r.wallet, usdc: Number(r.amount_micro) / 1e6, orderedAt: r.created_at, paidAt: r.paid_at, remindedAt: r.reminded_at })] };
 // codes are keyed "<appId>:<email>"; some rate-limit keys end with the email (per-inbox limits)
 const endsWith = e => `%:${e.replace(/[\\%_]/g, c => '\\' + c)}`;
@@ -38,7 +42,7 @@ export async function forgetEmail(raw) {
       n[name] = (await q(`with gone as (delete from ${table} where email = $1 returning 1) select count(*)::int as n from gone`, [e]))[0].n;
     n.codes = (await q('with gone as (delete from codes where key like $1 returning 1) select count(*)::int as n from gone', [endsWith(e)]))[0].n;
     n.limits = (await q('with gone as (delete from limit_hits where key like $1 returning 1) select count(*)::int as n from gone', [endsWith(e)]))[0].n;
-    for (const t of ['requests', 'supporters', 'rejected', 'codes', 'agentPending', 'agentLost', 'cardUnsent']) if (n[t]) await q("insert into data_changes (at, action, tbl, count, reason) values ($1, 'delete', $2, $3, 'privacy request')", [now(), t, n[t]]);
+    for (const t of ['requests', 'supporters', 'rejected', 'codes', 'agentPending', 'agentLost', 'cardUnsent', 'newsletter', 'reminders']) if (n[t]) await q("insert into data_changes (at, action, tbl, count, reason) values ($1, 'delete', $2, $3, 'privacy request')", [now(), t, n[t]]);
     return n;
   });
 }

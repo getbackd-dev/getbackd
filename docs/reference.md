@@ -4,7 +4,7 @@ Backd adds name-your-price **Supporter access** to a web app. Supporters pay wha
 
 Backd never holds or routes money, never has anyone's keys, and takes no commission. Developers only give Backd a public wallet address.
 
-> Status: test network only (Solana devnet, test USDC). Base URL: `https://your-backd.example.com`. Last updated 8 December 2026.
+> Status: test network only (Solana devnet, test USDC). Base URL: `https://your-backd.example.com`. Last updated 27 December 2026.
 
 ## Quick start
 
@@ -12,7 +12,7 @@ Three steps: register the app, add the widget to the page, check supporters on t
 
 ### 1. Register the app
 
-Use the developer's **public** Solana wallet address (the address that receives USDC). Never a private key or seed phrase.
+Use the developer's **public** Solana wallet address (the address that receives USDC). Never a private key or seed phrase. No wallet yet? Make one in a wallet app such as Phantom or Solflare; it's free.
 
 ```bash
 curl -X POST https://your-backd.example.com/v1/register \
@@ -121,6 +121,13 @@ curl -X POST https://your-backd.example.com/v1/app-check \
 
 Returns the app's name, wallet, minimum, supporter count and whether the wallet already has a USDC account. Then post a fake token to your own route: `{"unlockToken": "not-a-real-token"}` should answer `{"active": false}`.
 
+### 5. Try a payment with test money
+
+1. Use a second wallet or account. The wallet that receives the money can't support its own app.
+2. Switch it to devnet. In Phantom: Settings, Developer Settings, Testnet Mode, Solana Devnet.
+3. Get free test USDC at [faucet.circle.com](https://faucet.circle.com): choose Solana Devnet and paste that wallet's address.
+4. Open your app in a browser with that wallet, press Support and pay. The locked feature should turn on within seconds.
+
 ## Dashboard
 
 Open [/dashboard](/dashboard) and sign in with the wallet your supporters pay into. Your wallet signs a short message; it is not a payment and can't move money. Apps set up with that wallet appear on their own. You see your active supporters, the USDC sent to you in the last 30 days and the supporter list, and you can change the minimum, swap the secret key, move payouts to another wallet or delete the app. Swapping the key, changing the wallet and deleting ask your wallet to sign again.
@@ -132,6 +139,7 @@ Open [/dashboard](/dashboard) and sign in with the wallet your supporters pay in
 3. Backd watches the public chain for that reference and records the payment against the email. Payments below the app's minimum give no access.
 4. The paying browser receives an **unlock token** (signed, tied to the app, valid 30 days) and fires a `backd:unlocked` event.
 5. The page sends the token to the developer's server, which asks `POST /v1/access` with the secret key. Backd re-checks live and answers `active: true` or `false`.
+6. Access lasts 30 days and nothing renews by itself. On the thank-you screen the supporter can tick **Email me when it's time to renew**: Backd sends one email the day before access ends, with a link to pay again from their own wallet and a link to stop. Nothing to set up. After renewing from that link, the app may ask them to confirm their email once with a 6-digit code.
 
 Supporter access is per app. Two apps never share supporters, even with the same wallet.
 
@@ -148,11 +156,15 @@ Attributes on `<backd-support>`:
 | `glow-color` | One colour or up to five, comma separated. Default: rainbow. |
 | `card-glow` | `static` (default), `rotate`, `pulse`, `breathe`, `colorShift`, `flowHorizontal` or `none`. |
 | `position` | `bottom-right` (default) or `bottom-left`. |
+| `email` | Fills in the email box, for example with the signed-in user's email. The visitor can change it. |
+| `amount` | Starts on this amount in USDC. The visitor can change it. |
 | `api` | Backd API address. Default: where the script was loaded from. |
 
 CSS variables `--backd-accent` and `--backd-accent-text` set the colour of the buttons inside the popup.
 
 JavaScript: `el.open()` opens the Support popup, `el.openUnlock()` opens Supporter access, `el.unlockToken` is the visitor's token or `null`. The `backd:unlocked` event carries `{email, unlockToken}`.
+
+**Content-Security-Policy.** If your app sends one, add `https://your-backd.example.com` to `script-src`, `connect-src`, `img-src` and `frame-src`, and allow `'unsafe-inline'` in `style-src` (styles only).
 
 ## API reference
 
@@ -169,6 +181,7 @@ All calls are `POST` with a JSON body. Base URL `https://your-backd.example.com`
 | `/v1/app-info` | widget | `{appId}` | `{name, supporters, minAmount}` |
 | `/v1/pay-link` | widget | `{appId, email, amount?}` | Solana Pay link, QR code, private claim secret |
 | `/v1/pay-status` | widget | `{appId, reference, claim}` | `{status}`, plus `{unlockToken, email}` once paid |
+| `/support/<appId>` | a supporter's browser (`GET`) | `?amount=5` (optional) | The app's support page. See [When the assistant has no wallet](#when-the-assistant-has-no-wallet). |
 | `/api/x402/support` | a supporter's AI agent (`GET` or `POST`) | `{app, email, amount}` | `402` with the price, then `{supporter: true}` once paid. See [Agents can pay](#agents-can-pay-x402). |
 
 Errors come back as `{error, message}`. `401 bad_api_key`: the key is missing or wrong. `401 bad_token` (from `/v1/access`): the unlock token is fake or expired, so treat the visitor as not a supporter. `429`: too many requests, try again later.
@@ -186,6 +199,14 @@ Register the app with your public Solana wallet address, paste Backd's Support b
 ### How do I unlock features for people who paid?
 
 Your server sends the visitor's unlock token to `POST /v1/access` with your secret key and gets `active: true` or `false`. Turn the feature on only when it says `active`. Wrap a locked button in `<backd-unlock>` so visitors who aren't supporters yet can open Supporter access from it.
+
+### My app has sign-in. How do I tie Supporter access to an account?
+
+The unlock token belongs to the browser that paid, not to your user's account. When `/v1/access` says `active` for a signed-in user, save its `email` and `activeUntil` on their account and count the account as a supporter until then. It then follows them to every device. Link each supporter email to one account only, so one payment can't unlock many.
+
+### What happens if Backd is down?
+
+The check doesn't answer, so treat the visitor as not a supporter and keep the rest of your app working. If you save `activeUntil` on your users' accounts, their access isn't affected. Money is never affected: it goes from wallet to wallet.
 
 ### What does Backd cost?
 
@@ -210,6 +231,10 @@ Yes. Every registered app has an x402 door, so a person's AI agent can support t
 ### Which languages and frameworks does it work with?
 
 Any web app with a server that can keep a secret key and make an HTTPS request. The docs show Node (Express), Next.js and Python (Flask). The Support button is a plain web component, so it works in plain HTML, React, Vue, Svelte or anything else that renders a page.
+
+### Does the widget need a cookie banner in my app?
+
+Not for Backd's part. The widget sets no cookies and loads nothing from ad, analytics or font services; it talks only to Backd (and to Coinbase, only if a supporter chooses Pay by Card). Once someone pays or unlocks, it keeps their email and unlock pass in your site's local storage so their Supporter access works for 30 days, which is storage the supporter asked for, not tracking. Mention Backd in your own privacy policy. If your app adds analytics or ads of its own, those are what a banner is for. This is general guidance, not legal advice.
 
 ### When is Backd not the right fit?
 
@@ -245,11 +270,21 @@ GET https://your-backd.example.com/api/x402/support?app=<appId>&email=<email>&am
 
 Through the MCP plug-in, the paid tool `backd_support_app` does the same in chat.
 
+### When the assistant has no wallet
+
+Most assistants can't pay by themselves. Then the assistant gives the person a link to the app's support page, and the person approves in their own wallet:
+
+```
+https://your-backd.example.com/support/<appId>?amount=5
+```
+
+The page shows the app, the amount and the wallet that gets paid. Opening it pays nothing. The person types their email there, so never put an email in the link. Both the door above (`noWallet.approveUrl`) and `backd_support_app` hand out this link. Developers can share it too, for example in a README.
+
 **Agents: ask your person before paying.** Confirm the app and the amount with them first. Payments are final support: there are no refunds. Backd never holds the money or any keys, and it never sees the agent's wallet key.
 
 ## For AI agents
 
-**Fastest:** paste this prompt into your AI coding tool (Claude Code, VS Code, Codex in ChatGPT, Grok Build, or any agent that can read the web and edit your code):
+**Fastest:** paste this prompt into your AI coding tool (Claude Code, Codex, VS Code with GitHub Copilot, Grok Build, Devin, Google Antigravity, Kiro, Cline, Zed, JetBrains, goose, or any agent that can read the web and edit your code):
 
 ```
 Add Backd to this app: your-backd.example.com/setup
@@ -271,7 +306,14 @@ claude mcp add --transport http backd https://your-backd.example.com/mcp
 
 **Claude.ai and Claude Desktop:** [Add Backd to Claude in one click](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Backd&connectorUrl=https%3A%2F%2Fyour-backd.example.com%2Fmcp): it opens Claude's "Add custom connector" box with Backd's address filled in; check it, choose "No sign-in" and click Add. Or by hand: Customize, Connectors, Add custom connector, paste the address and choose "No sign-in".
 
-**Cursor, Windsurf** (`.cursor/mcp.json`, `~/.codeium/windsurf/mcp_config.json`):
+**Codex** (`~/.codex/config.toml`, shared by the Codex CLI, IDE extension and ChatGPT desktop app):
+
+```toml
+[mcp_servers.backd]
+url = "https://your-backd.example.com/mcp"
+```
+
+**Grok Build (formerly Cursor), Devin (formerly Windsurf)** (`.cursor/mcp.json`, `~/.codeium/mcp_config.json`):
 
 ```json
 { "mcpServers": { "backd": { "url": "https://your-backd.example.com/mcp" } } }
@@ -282,6 +324,14 @@ claude mcp add --transport http backd https://your-backd.example.com/mcp
 ```json
 { "mcpServers": { "backd": { "type": "http", "url": "https://your-backd.example.com/mcp" } } }
 ```
+
+**Google Antigravity** (its MCP settings; remote servers use `serverUrl`):
+
+```json
+{ "mcpServers": { "backd": { "serverUrl": "https://your-backd.example.com/mcp" } } }
+```
+
+**Kiro, Cline, Zed, JetBrains, goose and other tools:** add a remote MCP server (Streamable HTTP) with the address above. No sign-in or key is needed.
 
 **Claude API (MCP connector):** `"mcp_servers": [{ "type": "url", "url": "https://your-backd.example.com/mcp", "name": "backd" }]`
 

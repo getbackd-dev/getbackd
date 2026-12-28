@@ -50,8 +50,8 @@ const SAFE = 'This is not a payment and cannot move money.';
 
 // Same headers as the rest of Backd, minus CORS: the dashboard API answers its own page only.
 const SECURITY = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin' };
-// The dashboard page: scripts, styles and calls only from Backd itself (plus Google Fonts), no framing.
-export const DASH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+// The dashboard page: scripts, styles, fonts and calls only from Backd itself, no framing.
+export const DASH_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; "
   + "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
 const PAGE = { 'X-Frame-Options': 'DENY', 'Content-Security-Policy': DASH_CSP, 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   'Cross-Origin-Opener-Policy': 'same-origin' };
@@ -493,7 +493,7 @@ const routes = {
       const removed = { supporters: await count('delete from supporters where app = $1'), pay_links: await count('delete from pay_links where app = $1'),
         codes: await count("delete from codes where left(key, length($1) + 1) = $1 || ':'"),
         x402_pending: await count('delete from x402_pending where app = $1'), x402_lost: await count('delete from x402_lost where app = $1'),
-        apps: await count('delete from apps where app_id = $1') };
+        renew_reminders: await count('delete from renew_reminders where app = $1'), apps: await count('delete from apps where app_id = $1') };
       for (const [t, n] of Object.entries(removed)) if (n) await q("insert into data_changes (at, action, tbl, count, reason) values ($1, 'delete', $2, $3, 'app deleted by its developer')", [now(), t, n]);
     });
     await forgetAppInfo(dev.appId);
@@ -540,7 +540,8 @@ export async function handleDash(req, res, urlPath, ip, log = console.log) {
 // GET /dashboard (the page) and /dashboard/<file> (its script, style and the message builder).
 const FILES = { 'dashboard.mjs': 'text/javascript; charset=utf-8', 'siws.mjs': 'text/javascript; charset=utf-8', 'dashboard.css': 'text/css; charset=utf-8',
   'icon-people.svg': 'image/svg+xml', 'icon-coin.svg': 'image/svg+xml',
-  'wallet-phantom.svg': 'image/svg+xml', 'wallet-solflare.svg': 'image/svg+xml' };
+  'wallet-phantom.svg': 'image/svg+xml', 'wallet-solflare.svg': 'image/svg+xml',
+  'geist.woff2': 'font/woff2', 'geist-mono.woff2': 'font/woff2' }; // the site's font, served here too (no Google Fonts)
 export function serveDashboard(urlPath, res) {
   let file, type;
   if (urlPath === '/dashboard' || urlPath === '/dashboard/') { file = 'index.html'; type = 'text/html; charset=utf-8'; }

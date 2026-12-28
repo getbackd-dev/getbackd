@@ -152,6 +152,18 @@ input.code { height: 54px; font-size: 26px; font-weight: 600; letter-spacing: .4
 .link { padding: 6px 0; border: none; background: transparent; color: var(--bk-muted); font-size: 13px; text-decoration: underline; cursor: pointer; }
 .fine { margin: 0; padding-left: 2px; font-size: 12px; line-height: 1.4; color: var(--bk-muted); }
 .fine a { color: inherit; }
+/* "Did you mean gmail.com?" takes the small line's place under the email box: same spot, same size, a soft swap. */
+.note { display: grid; align-items: center; }
+.note > * { grid-area: 1 / 1; transition: opacity .2s ease; }
+.note > span { opacity: 0; pointer-events: none; }
+.note.typo > .fine { opacity: 0; pointer-events: none; }
+.note.typo > span { opacity: 1; pointer-events: auto; }
+.hint { display: block; margin: -11px 0; padding: 11px 12px 11px 2px; border: none; background: transparent; color: var(--bk-text); font: inherit; font-size: 13px; font-weight: 500;
+  line-height: 16.8px; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.hint u { font-weight: 600; text-underline-offset: 2px; }
+.hint:focus-visible { outline: 2px solid var(--bk-muted); outline-offset: -6px; border-radius: 12px; }
+input.fixed { animation: bk-fixed .7s ease; }
+@keyframes bk-fixed { 30% { border-color: var(--bk-text); } }
 .powered { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--bk-muted); text-decoration: none; }
 .powered .mark { width: 12px; height: 16px; flex: none; color: var(--bk-text); } /* the Backd B, 16px tall (its smallest size) */
 .paid { display: flex; flex-direction: column; align-items: center; gap: 2px; }
@@ -206,8 +218,8 @@ ${SWIRL_CSS}.bk-swirl { --bk-swirl-size: 15px; }
 @media (prefers-reduced-motion: reduce) {
   .panel, .panel.open, .views, .thumb, .x, .bk-btn { transition: none; }
   .launcher .launch, .launcher .launch .face, .launcher .launch .face[aria-hidden="true"], .launcher .launch::before, .launcher .launch::after, .launcher .dots { transition: none; }
-  .step.in-r, .step.in-l, .roll > span, .shake, .ok, .backd-glow.flash, .qrbox { animation: none; }
-  .wal, .remind, .rtick, .rtick path, .rs span { transition: none; }
+  .step.in-r, .step.in-l, .roll > span, .shake, .ok, .backd-glow.flash, .qrbox, input.fixed { animation: none; }
+  .wal, .note > *, .remind, .rtick, .rtick path, .rs span { transition: none; }
   .ok path { animation: none; stroke-dashoffset: 0; }
 }
 `;

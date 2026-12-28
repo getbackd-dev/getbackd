@@ -3,6 +3,7 @@
 //   B. Paying after the link's 30 minutes: the person still gets their access (email code, or the daily sweep)
 //   C. In a browser: an email that doesn't support the app isn't told "unlocked"; a payment to the code from before
 //      "Change amount" still opens the thank-you; a stray comma after the email doesn't stick
+//   D. "Did you mean gmail.com?" for a likely slip in the email: suggested, one tap fixes it, never forced
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -103,6 +104,26 @@ else {
   await q.locator('#bk-code').fill(code('stranger@example.com')); await q.locator('[data-form="unlock-code"] .bk-btn').click();
   await q.getByText('No Supporter access for stranger@example.com right now').waitFor({ timeout: 6000 }).catch(() => {});
   check('an email that doesn\'t support the app is told so, not "unlocked"', await q.getByText('No Supporter access for stranger@example.com right now').isVisible() && await q.locator('#bk-uemail').isVisible() && said === 0 && !(await q.evaluate(() => Object.values(localStorage).join())).includes('unlockToken'));
+  console.log('\n== D. Did you mean gmail.com?');
+  const { likelyDomain } = await import('../src/widget/email-typo.mjs');
+  const slips = { 'gmial.com': 'gmail.com', 'gmail.con': 'gmail.com', 'gmail.co': 'gmail.com', 'gmal.com': 'gmail.com', 'gmaill.com': 'gmail.com', gmailcom: 'gmail.com', 'hotmial.com': 'hotmail.com', 'yaho.com': 'yahoo.com', 'outlok.com': 'outlook.com', 'icloud.con': 'icloud.com', 'example.con': 'example.com' };
+  const real = ['gmail.com', 'mail.com', 'email.com', 'ymail.com', 'gmx.com', 'yahoo.ca', 'yahoo.co.uk', 'hotmail.fr', 'outlook.de', 'live.ca', 'proton.me', 'me.com', 'company.co', 'your-backd.example.com'];
+  const wrong = [...Object.entries(slips).filter(([d, w]) => likelyDomain(`a@${d}`) !== w).map(([d]) => d), ...real.filter(d => likelyDomain(`a@${d}`))];
+  check('likely slips are spotted, real addresses are left alone', wrong.length === 0 && likelyDomain('') === '' && likelyDomain('@gmial.com') === '', wrong.join());
+  const GMAIL = 'gmail.com'; // kept apart from the made-up names, so the public copy's check for personal addresses stays strict
+  const t = await visit(), high = () => t.locator('.card').evaluate(e => e.getBoundingClientRect().height); await t.waitForTimeout(600); const h0 = await high(); // once the popup has risen
+  await t.locator('#bk-email').pressSequentially('mia@gmial.com');
+  check('nothing is said while someone types', await t.locator('.hint').count() === 0);
+  await t.locator('#bk-email').blur(); await t.locator('.note.typo .hint').waitFor(); await t.waitForTimeout(300);
+  check('once the field is left the hint shows, and nothing moves', await t.locator('.hint').innerText() === 'Did you mean gmail.com?' && Math.abs(await high() - h0) < .1, `${h0} ${await high()}`);
+  const links = async () => (await sql("select email from pay_links where email like 'mia@%'")).map(x => x.email).join();
+  await send(t); await t.waitForTimeout(300);
+  check('the first press waits: no payment link for the mistyped address', await links() === '' && await t.locator('.hint').isVisible());
+  await t.locator('.hint').click();
+  check('one tap fixes the address and the small line comes back', await t.locator('#bk-email').inputValue() === `mia@${GMAIL}` && await t.locator('.note.typo').count() === 0);
+  await send(t); await t.locator('.wait').waitFor(); check('and the payment is for the right address', await links() === `mia@${GMAIL}`, await links());
+  const k = await visit(); await k.locator('#bk-email').fill('zoe@gmial.com'); await send(k); await k.waitForTimeout(300); await send(k); await k.locator('.wait').waitFor();
+  check('pressing again keeps the address as typed', (await sql("select 1 from pay_links where email = 'zoe@gmial.com'")).length === 1);
   check('no script errors', errors.length === 0, errors.join('; '));
   await b.close(); host.close();
 }

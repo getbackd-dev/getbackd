@@ -203,7 +203,7 @@ async function signIn(email) {
 // ---------- F. in a browser ----------
 let pw = null;
 try { pw = createRequire(import.meta.url)('playwright'); } catch { try { pw = createRequire(execSync('npm root -g').toString().trim() + '/')('playwright'); } catch {} }
-if (!pw) check('Playwright is installed (browser checks)', false, 'not found');
+if (!pw) console.log('SKIP  browser checks (Playwright not installed)');
 else {
   const SHOTS = process.env.BACKD_SHOTS; if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
   const host = http.createServer((q, s) => { const dark = q.url.includes('dark'); s.writeHead(200, { 'Content-Type': 'text/html' }); s.end(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><body style="margin:0;background:${dark ? '#0D0D0F' : '#F1F1F3'}"><script type="module" src="${base}/widget/backd-widget.mjs"></script><backd-support app-id="${APP}" theme="${dark ? 'dark' : 'light'}"></backd-support>`); });

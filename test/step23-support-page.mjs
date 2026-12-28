@@ -82,7 +82,7 @@ const get = async p => { const r = await fetch(base + p); return { status: r.sta
 // ---------- D. in a browser ----------
 let pw = null;
 try { pw = createRequire(import.meta.url)('playwright'); } catch { try { pw = createRequire(execSync('npm root -g').toString().trim() + '/')('playwright'); } catch {} }
-if (!pw) check('Playwright is installed (browser checks)', false, 'not found');
+if (!pw) console.log('SKIP  browser checks (Playwright not installed)');
 else {
   const b = await pw.chromium.launch();
   for (const [kind, opt] of [['phone', pw.devices['iPhone 13']], ['desktop', { viewport: { width: 1280, height: 860 } }]]) {

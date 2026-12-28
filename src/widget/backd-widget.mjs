@@ -41,6 +41,7 @@ import { setGlowColors, registerGlowProperties } from "./glow-colors.mjs";
 import { getWallets } from "./wallet-standard.mjs";
 import { ICON, DARK, baseCSS, cardCSS, cardDoneCSS, CARD_ICON, SECURED, SECURED_AP, cardSkeleton } from "./popup-style.mjs";
 import { waveCSS, glassHTML } from "./wave-loader.mjs";
+import { likelyDomain, withDomain } from "./email-typo.mjs";
 
 const SCRIPT_ORIGIN = (() => { try { return new URL(import.meta.url).origin; } catch { return ""; } })();
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -164,7 +165,8 @@ class BackdSupport extends HTMLElement {
     this.view.addEventListener("click", (e) => this.onClick(e));
     this.view.addEventListener("input", (e) => this.onInput(e));
     this.view.addEventListener("focusin", (e) => { if (e.target.name === "custom") this.pickOther(true); });
-    this.view.addEventListener("focusout", (e) => { if (e.target.name === "custom" && !this.s.custom) this.pickOther(false); });
+    this.view.addEventListener("focusout", (e) => { if (e.target.name === "custom" && !this.s.custom) this.pickOther(false);
+      if (e.target.name === "email") this.showTypo(likelyDomain(cleanEmail(e.target.value))); });
     this.view.addEventListener("submit", (e) => { e.preventDefault(); this.onSubmit(e.target.dataset.form); });
     this.addEventListener("keydown", (e) => { if (e.key === "Escape" && this.s.open) this.close(); });
     // Backd's card screen (an iframe on Backd's own address) says only: its height, "back", "sent", and "busy"
@@ -437,7 +439,30 @@ class BackdSupport extends HTMLElement {
   open() { this.set({ open: true, step: this.s.step === "pay" || this.s.step === "card" ? this.s.step : "amount", error: "" }); this.focusFirst(); }
   // Under every email box: what the email is for, and a link to Backd's privacy policy.
   privacyNote() {
-    return `<p class="fine">Your email is used only for Supporter access. <a href="${esc(this.api)}/privacy" target="_blank" rel="noopener">Privacy</a></p>`;
+    const typo = this.s.typo;
+    return `<div class="note${typo ? " typo" : ""}"><p class="fine">Your email is used only for Supporter access. <a href="${esc(this.api)}/privacy" target="_blank" rel="noopener"${typo ? ` tabindex="-1"` : ""}>Privacy</a></p>
+      <span role="status">${typo ? this.typoHint(typo) : ""}</span></div>`;
+  }
+  typoHint(domain) { return `<button type="button" class="hint" data-act="fix-email">Did you mean <u>${esc(domain)}</u>?</button>`; }
+  // A likely slip in the email ("gmial.com") swaps the small line under it for "Did you mean gmail.com?", in the same
+  // spot, so nothing moves. Shown once the field is left, never while typing. The popup isn't redrawn: the field keeps its focus.
+  showTypo(domain) {
+    if (domain === (this.s.typo ?? "")) return;
+    this.s.typo = domain;
+    const note = this.shadowRoot.querySelector(".note");
+    if (!note) return;
+    note.classList.toggle("typo", !!domain);
+    if (domain) { note.querySelector("[role=status]").innerHTML = this.typoHint(domain); note.querySelector(".fine a").tabIndex = -1; }
+    else { note.querySelector(".fine a").removeAttribute("tabindex"); note.querySelector(".hint")?.setAttribute("tabindex", "-1"); }
+  }
+  // The first press with a likely slip shows the hint and waits; pressing again goes on with the address as typed.
+  typoStops(email, at) {
+    const domain = likelyDomain(email);
+    if (!domain || this.typoKept === email) return false;
+    this.typoKept = email;
+    if (this.s.error) this.set({ error: "" });
+    this.showTypo(domain); this.fail("", at);
+    return true;
   }
   openUnlock() { this.set({ open: true, step: "unlock-email", error: "", code: "" }); this.focusFirst(); }
   close() {
@@ -484,6 +509,13 @@ class BackdSupport extends HTMLElement {
       this.shadowRoot.querySelector('[data-form="amount"] .err')?.replaceChildren();
       this.pickOther(false);
     }
+    else if (act === "fix-email") {
+      if (!this.s.typo) return;
+      const f = this.shadowRoot.querySelector('.mail input');
+      f.value = this.s.email = withDomain(this.s.email.trim(), this.s.typo); this.showTypo("");
+      if (this.s.error) this.shadowRoot.querySelector(".step .err")?.replaceChildren();
+      f.classList.remove("fixed"); void f.offsetWidth; f.classList.add("fixed");
+    }
     else if (act === "to-unlock") this.openUnlock();
     else if (act === "to-amount") { clearTimeout(this.pollTimer); this.watchEarlier(this.s.pay); this.s.card = false; clearTimeout(this.freshTimer); ls.set(this.payKey, null); this.set({ step: "amount", pay: null, sent: false, error: "" }); this.focusFirst(); }
     else if (act === "resend") this.sendCode(true);
@@ -499,7 +531,7 @@ class BackdSupport extends HTMLElement {
     const n = e.target.name;
     if (n === "remind") return this.setRemind(e.target.checked);
     if (n === "custom") { const v = e.target.value.replace(/[^0-9.,]/g, "").slice(0, 9); if (v !== e.target.value) e.target.value = v; this.s.custom = v; this.pickOther(true); }
-    if (n === "email") this.s.email = e.target.value;
+    if (n === "email") { this.s.email = e.target.value; if (this.s.typo && likelyDomain(cleanEmail(this.s.email)) !== this.s.typo) this.showTypo(""); }
     if (n === "code") { const v = e.target.value.replace(/\D/g, "").slice(0, 6); if (v !== e.target.value) e.target.value = v; this.s.code = v; }
   }
   // Slides the pill to "Other" (on) or back to the picked preset, without redrawing the popup.
@@ -535,6 +567,7 @@ class BackdSupport extends HTMLElement {
     const email = this.s.email = cleanEmail(this.s.email), amount = this.amountChosen;
     if (!amount || !(Number(amount) > 0)) return this.fail("Pick an amount", ".seg");
     if (this.s.minAmount && Number(amount) < this.s.minAmount) return this.fail(`The minimum is $${money(this.s.minAmount)}`, ".seg");
+    if (!this.renewLink && this.typoStops(email, "#bk-email")) return;
     if (!this.renewLink && !EMAIL_RE.test(email)) return this.fail("Enter your email so you can unlock Supporter access", "#bk-email");
     // a renewal opens on the pay step itself, its wallets waiting for the link; Change amount and back is the usual busy button
     this.set({ busy: true, error: "", ...(this.renewLink && !this.started ? { step: "pay", waitFor: amount } : {}) });
@@ -693,6 +726,7 @@ class BackdSupport extends HTMLElement {
   }
   async sendCode(resend) {
     const email = this.s.email = cleanEmail(this.s.email);
+    if (!resend && this.typoStops(email, "#bk-uemail")) return;
     if (!EMAIL_RE.test(email)) return this.fail("Enter the email you used to support", "#bk-uemail");
     this.set({ busy: true, error: "" });
     const t0 = Date.now();

@@ -13,7 +13,7 @@
 //                    steadier than the public endpoint. Without it Backd uses the public endpoint.
 //   BACKD_RPC        any other RPC address (overrides Helius). Mostly for tests.
 // Whatever the main connection is, the public endpoint stays as a fallback: if a call to it fails
-// (down, rate-limited, out of free credits), the same call is retried on the public endpoint.
+// (down, rate-limited, out of free credits, key refused), the same call is retried on the public endpoint.
 import {
   address, isAddress, createSolanaRpcFromTransport, createDefaultRpcTransport, generateKeyPairSigner,
 } from '@solana/kit';
@@ -47,21 +47,65 @@ const primaryUrl = process.env.BACKD_RPC
 // Shown on /health so we can see which connection is in use. Never the address itself: it holds the key.
 export const RPC_PROVIDER = process.env.BACKD_RPC ? 'custom' : helius ? 'helius' : 'public';
 const urls = primaryUrl === NETWORK.publicRpc ? [primaryUrl] : [primaryUrl, NETWORK.publicRpc];
+const names = urls.length > 1 ? [RPC_PROVIDER, 'public'] : [RPC_PROVIDER];
 const transports = urls.map(url => createDefaultRpcTransport({ url }));
-const busy = e => e?.context?.statusCode === 429; // "too many requests": worth a short wait and one more try
 export const RPC_WAIT_MS = 4000; // a service that takes longer is treated as down, so the public one gets its turn in time
+// A service in trouble doesn't always fail the HTTP request: it can answer "200 OK" with an error inside (key refused,
+// too many requests, internal error). Those codes differ per service, so every error counts as "this service has a
+// problem, ask the next one" except these: Solana's own answers about the question, the same whoever is asked.
+const ANSWERS = new Set([
+  -32602, // invalid params, also "there is no such token account"
+  -32002, // the transaction fails its trial run
+  -32003, -32006, -32013, // a signature on it is wrong
+  -32015, // a transaction version the caller didn't ask for
+]);
+// One try at one service: its answer, or an error whose `reason` says what went wrong. The reason is only ever a
+// number or a fixed word: a service's own words could repeat the RPC address, and the key in it.
+async function ask(transport, config) {
+  const late = AbortSignal.timeout(RPC_WAIT_MS);
+  let r, reason;
+  try {
+    r = await transport({ ...config, signal: config.signal ? AbortSignal.any([config.signal, late]) : late });
+    const code = Number(r?.error?.code); // the SDK reads whole numbers as BigInt
+    if (r?.error ? ANSWERS.has(code) : r?.result !== undefined) return r;
+    reason = r?.error ? `error ${Number.isFinite(code) ? code : 'without a code'}` : 'not a Solana answer';
+  } catch (e) {
+    const status = e?.context?.statusCode;
+    reason = status ? `HTTP ${status}` : late.aborted ? 'too slow' : 'network error';
+  }
+  throw Object.assign(new Error('Solana RPC failed'), { reason });
+}
+const BUSY = new Set(['HTTP 429', 'error 429', 'error -32429']); // "too many requests": worth a short wait and one more try
+// Say in the log that a service failed and why, at most once a minute for each reason.
+const said = new Map();
+function sayFailed(name, method, reason) {
+  const k = `${name} ${reason}`;
+  if (Date.now() - (said.get(k) ?? 0) < 60_000) return;
+  said.set(k, Date.now());
+  console.log(`solana: the ${name} connection failed (${reason}) on ${method}`);
+}
 async function failoverTransport(config) {
   let last;
-  for (const t of transports) {
+  for (const [i, t] of transports.entries()) {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const late = AbortSignal.timeout(RPC_WAIT_MS);
-      try { return await t({ ...config, signal: config.signal ? AbortSignal.any([config.signal, late]) : late }); } catch (e) { last = e; }
-      if (!busy(last)) break;
+      try { return await ask(t, config); } catch (e) { last = e.reason; }
+      if (!BUSY.has(last) || attempt === 2) break;
       await new Promise(r => setTimeout(r, 400 * 2 ** attempt)); // 0.4s, then 0.8s
     }
+    sayFailed(names[i], config.payload?.method, last);
   }
   // Keep the error plain: never pass on anything that could carry the RPC address (and its key).
-  throw new Error(`Solana RPC unavailable (${last?.context?.statusCode ?? last?.code ?? 'network error'})`);
+  throw new Error(`Solana RPC unavailable (${last})`);
+}
+// For /health: each connection asked on its own, so a broken main one shows even while the public one covers for it.
+// { helius: 'ok', public: 'HTTP 429' }. Kept for 30 seconds, so opening /health a lot doesn't use up the free allowance.
+let checked = { at: 0 };
+export function rpcCheck() {
+  if (Date.now() - checked.at > 30_000) {
+    const payload = { jsonrpc: '2.0', id: 'health', method: 'getLatestBlockhash', params: [{ commitment: 'confirmed' }] };
+    checked = { at: Date.now(), result: Promise.all(transports.map((t, i) => ask(t, { payload }).then(r => [names[i], r.error ? `error ${Number(r.error.code)}` : 'ok'], e => [names[i], e.reason]))).then(Object.fromEntries) };
+  }
+  return checked.result;
 }
 export const rpc = createSolanaRpcFromTransport(failoverTransport);
 // How settled a payment must be to count (reading the chain). New transactions always take a

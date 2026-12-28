@@ -64,7 +64,9 @@ let crashes = [], started = false; for (const kind of ['uncaughtException', 'unh
 // ---------- the internet: the email service and one Solana address; anything else is refused ----------
 let mailMode = 'ok', listHangs = false; const inbox = [], strays = [], realFetch = globalThis.fetch;
 const orAbort = signal => new Promise((_, no) => signal?.addEventListener('abort', () => no(signal.reason)));
-const RPC_HANGS = 'http://rpc.hangs.test/'; process.env.BACKD_RPC = RPC_HANGS;
+// The main Solana connection, with a key in its address like the real one. It hangs unless a test sets what it answers.
+const RPC_MAIN = 'http://rpc.main.test/?api-key=SECRETKEY'; process.env.BACKD_RPC = RPC_MAIN; let rpcSays = null, backupSays = null; const backupAsked = [];
+const rpcAnswer = (o, says) => { const a = says(JSON.parse(o.body)); return new Response(typeof a.body === 'string' ? a.body : JSON.stringify({ jsonrpc: '2.0', id: 1, ...a.body }), { status: a.status ?? 200, headers: { 'Content-Type': 'application/json' } }); };
 globalThis.fetch = async (url, o = {}) => {
   const u = String(url?.url ?? url);
   if (/^http:\/\/(localhost|127\.0\.0\.1):/.test(u)) return realFetch(url, o);
@@ -73,8 +75,8 @@ globalThis.fetch = async (url, o = {}) => {
     if (mailMode === 'hang') return orAbort(o.signal);
     const m = JSON.parse(o.body); inbox.push({ to: m.to, code: /\b(\d{6})\b/.exec(m.subject)?.[1] }); return new Response('{"id":"1"}');
   }
-  if (u.startsWith(RPC_HANGS)) return orAbort(o.signal);
-  if (/^https:\/\/api\.(devnet|mainnet-beta)\.solana\.com/.test(u)) return new Response(JSON.stringify({ jsonrpc: '2.0', id: JSON.parse(o.body).id, result: [{ signature: 'fromTheBackup', err: null, slot: 1 }] }), { headers: { 'Content-Type': 'application/json' } });
+  if (u.startsWith(RPC_MAIN)) return rpcSays ? rpcAnswer(o, rpcSays) : orAbort(o.signal);
+  if (/^https:\/\/api\.(devnet|mainnet-beta)\.solana\.com/.test(u)) { backupAsked.push(JSON.parse(o.body).method); if (backupSays) return rpcAnswer(o, backupSays); return new Response(JSON.stringify({ jsonrpc: '2.0', id: JSON.parse(o.body).id, result: [{ signature: 'fromTheBackup', err: null, slot: 1 }] }), { headers: { 'Content-Type': 'application/json' } }); }
   if (listHangs && u.includes('ofac-sanctioned')) return new Promise((_, no) => setTimeout(() => no(new Error('late')), 40_000).unref());
   strays.push(u); throw new Error('no internet in this test: ' + u.slice(0, 40));
 };
@@ -120,7 +122,7 @@ const { exportAll, restoreAll, readBackup, listBackups } = await import('../src/
 const { _forgetSanctions } = await import('../src/sanctions.mjs');
 await store._resetDb();
 const logs = []; const srv = await startServer({ port: 0, watchEveryMs: 0, log: (...a) => logs.push(a.join(' ')) }); const base = `http://localhost:${srv.port}`;
-const heal = () => { redisMode = chainMode = pgMode = mailMode = 'ok'; listHangs = false; brokenTx.clear(); settle = null; _coverUp(); _resetClock(); };
+const heal = () => { redisMode = chainMode = pgMode = mailMode = 'ok'; listHangs = false; rpcSays = backupSays = null; brokenTx.clear(); settle = null; _coverUp(); _resetClock(); };
 let ipn = 1;
 const call = async (path, body, key) => { const n = ipn++; const r = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `10.1.${n >> 8}.${n & 255}`, ...(key ? { Authorization: 'Bearer ' + key } : {}) }, body: JSON.stringify(body) }); return { http: r.status, ...(await r.json().catch(() => ({}))) }; };
 const newApp = async (name = 'Shop') => { const wallet = await rndWallet(); const a = await call('/v1/register', { name, wallet }); return { ...a, wallet }; };
@@ -183,6 +185,28 @@ await section('A2. A phone payment the network took, but answered badly', async 
   chain.sendRaw = async () => { throw solanaSays('BlockhashNotFound'); };
   check('refused: nothing was sent, and it says so', (await sendSigned('x').catch(e => e)).code === 'too_slow');
   chain.sendRaw = keep;
+});
+
+await section('A3. The main Solana connection answers, but with an error inside', async () => {
+  const w = await rndWallet(), err = (code, message = 'x SECRETKEY') => () => ({ body: { error: { code, message } } });
+  const said = [], keepLog = console.log; const quietly = async f => { console.log = (...a) => said.push(a.join(' ')); try { return await f(); } finally { console.log = keepLog; } };
+  const sigs = () => quietly(() => timed(() => realChain.signaturesFor(w)));
+  for (const [what, says] of [['key refused (-32401)', err(-32401)], ['internal error (-32603)', err(-32603)], ['too many requests (-32429)', err(-32429)], ['behind the network (-32005)', err(-32005)],
+    ['an error without a code', () => ({ body: { error: 'no' } })], ['a page instead of an answer', () => ({ body: '<html>' })], ['an empty answer', () => ({ body: 'null' })], ['HTTP 401', () => ({ status: 401, body: {} })]]) {
+    rpcSays = says; const t = await sigs(); check(`${what}: the public one is asked`, t.v?.[0]?.signature === 'fromTheBackup' && t.ms < 5000, `${t.ms} ms ${t.e?.message ?? ''}`);
+  }
+  check('the log says which connection failed and why, without the key', said.some(x => /custom connection failed \(error -32401\) on getSignaturesForAddress/.test(x)) && !said.join().includes('SECRETKEY'), said[0]);
+  backupSays = err(-32005); let t = await sigs();
+  check('both failing: "unavailable" with the reason, without the key', /^Solana RPC unavailable \(error -32005\)$/.test(t.e?.message), t.e?.message);
+  // Solana's own answers are final: asking someone else would only repeat them
+  const { sendSigned } = await import('../src/payphone.mjs'); backupSays = null; backupAsked.length = 0;
+  rpcSays = () => ({ body: { error: { code: -32002, message: 'Transaction simulation failed: Blockhash not found', data: { err: 'BlockhashNotFound', logs: [], accounts: null, unitsConsumed: 0, returnData: null } } } });
+  const keep = chain.sendRaw; chain.sendRaw = realChain.sendRaw; const refused = await sendSigned('AQ==').catch(e => e); chain.sendRaw = keep;
+  check('a payment Solana refuses is refused, not sent again elsewhere', refused.code === 'too_slow' && backupAsked.length === 0, `${refused.code} ${backupAsked}`);
+  rpcSays = err(-32602, 'Invalid param: could not find account'); check('no USDC account yet: 0 USDC, nobody else asked', await realChain.tokenBalance(w) === 0n && backupAsked.length === 0);
+  rpcSays = err(-32401); const real = Date.now, h = async () => { Date.now = () => real() + 31_000 * ++h.n; try { return JSON.parse(JSON.stringify(await (await fetch(base + '/health')).json())); } finally { Date.now = real; } }; h.n = 0;
+  let r = await h(); check('/health: Solana answers through the public one, and the main one\'s error shows', r.solanaAnswers === true && r.solanaConnections.custom === 'error -32401' && r.solanaConnections.public === 'ok', JSON.stringify(r.solanaConnections));
+  backupSays = () => ({ status: 429, body: {} }); r = await h(); check('/health: neither answers', r.solanaAnswers === false && r.solanaConnections.public === 'HTTP 429' && !JSON.stringify(r).includes('SECRETKEY'), JSON.stringify(r.solanaConnections));
 });
 
 await section('B. Fee-free and agent payments', async () => {
@@ -256,6 +280,7 @@ await section('C. Redis', async () => {
 
 await section('D. The database', async () => {
   if (!realPg) return console.log('skipped: needs DATABASE_URL (a real, empty Postgres)');
+  _resetCounts(); // Backd leaves Redis alone for 10 seconds after section C made it hang
   const app = await newApp(); const l = await link(app, 'db@example.com'); await pay(app, l);
   const inTx = store.tx(async q => { await q('select 1'); cutDb(); await wait(300); await q('select 1'); }).catch(e => e); await inTx;
   check('the connection dropped half-way through a save: an error, not a crash', crashes.length === 0, crashes.join('; ')); crashes = [];

@@ -44,7 +44,7 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { NETWORK, RPC_PROVIDER, COMMITMENT } from './solana.mjs';
+import { NETWORK, RPC_PROVIDER, COMMITMENT, rpcCheck } from './solana.mjs';
 import { refuseSanctioned, refreshSanctionsList, sanctionsListInfo } from './sanctions.mjs';
 import QRCode from 'qrcode';
 import crypto from 'crypto';
@@ -275,8 +275,11 @@ export async function paymentProblems() {
     (select count(*)::int from x402_pending where at < $2) + (select count(*)::int from x402_lost where at < $2 and not failed) as unfinished`, [now() - 864e5, now() - 15 * 60e3]);
   return { rejected24h: r.rejected, unfinished: r.unfinished };
 }
+// solanaAnswers: false = Backd can't read Solana at all, so new payments aren't seen. solanaConnections: each one asked
+// on its own; the first is the main one, and anything but "ok" is worth a look even while the public one covers for it.
 export async function health() {
   const agent = facilitatorChoice();
+  const solana = await rpcCheck();
   const sanctions = await sanctionsListInfo().catch(() => null);
   const problems = storageReady() ? await paymentProblems().catch(e => { console.log('health: database not answering:', e.message); return null; }) : null;
   const missing = NETWORK.testMoney ? [] : [
@@ -286,7 +289,7 @@ export async function health() {
   ];
   return { ok: true, network: NETWORK.label, networkName: NETWORK.name, testMoney: NETWORK.testMoney,
     money: NETWORK.testMoney ? 'TEST money (no value)' : 'REAL money', usdcMint: NETWORK.usdcMint, commitment: COMMITMENT,
-    rpc: RPC_PROVIDER, records: usingPostgres() ? 'postgres' : 'none', database: databaseName(), databaseAnswers: problems !== null, paymentProblems: problems,
+    rpc: RPC_PROVIDER, solanaAnswers: Object.values(solana).includes('ok'), solanaConnections: solana, records: usingPostgres() ? 'postgres' : 'none', database: databaseName(), databaseAnswers: problems !== null, paymentProblems: problems,
     lastBackup: problems ? await lastBackup().catch(() => null) : null, // older than 2 days: backups have stopped
     agentPayments: agent.name, cardCheckout: cardStatus().on ? `on (Coinbase sandbox${cardStatus().testFunder ? ', test USDC sender set' : ', test USDC sender NOT set'})` : 'off',
     ...(cardStatus().on ? { cardPaidSignal: `card screen + Coinbase order status; Coinbase webhook ${await webhookState()}` } : {}),
